@@ -1,0 +1,12 @@
+# Keine Firmware, keine Dumps, keine Keys in diesem Repo
+*.bin
+*.zip
+*.upd
+*.fw
+dumps/
+firmware/
+*.hex
+G81_FW_KEY
+.env
+__pycache__/
+*.pyc
