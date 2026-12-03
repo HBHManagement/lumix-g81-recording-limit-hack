@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
 """
-g81_write_probe.py — Ein-Halbwort-Schreibtest fuer die Lumix DMC-G81 (Op 0x9C).
+g81_write_probe.py — single-halfword write test for the Lumix DMC-G81 (Op 0x9C).
 
-ZWEI STUFEN, beides rückgängig machbar durch Ausschalten der Kamera:
+TWO STAGES, both reversible by turning the camera off:
 
-  1. --noop       : liest ein Halbwort, schreibt EXAKT denselben Wert
-                    zurück. Prueft nur, ob die Kamera die Schreib-Operation
-                    annimmt (ACK). Verändert nichts — der Wert davor und
-                    danach ist identisch.
+  1. --noop       : reads a halfword, writes back EXACTLY the same value.
+                    Only checks whether the camera accepts the write
+                    operation (ACK). Changes nothing — the value before
+                    and after is identical.
   2. --addr X --flip
-                    : an der Adresse X Wert lesen, NOT-Wert schreiben,
-                    mit 0x9B verifizieren, Originalwert zurückschreiben
-                    und erneut verifizieren. Alles wird in eine
-                    Guard-Datei geloggt (GUARD-write-probe.jsonl im
-                    Projektverzeichnis).
+                    : read the value at address X, write the NOT value,
+                    verify with 0x9B, write the original value back
+                    and verify again. Everything is logged to a
+                    guard file (GUARD-write-probe.jsonl in the
+                    project directory).
 
-Regeln (hart im Code):
-  - Ohne --flip wird NIE ein anderer Wert geschrieben (kein --addr noetig).
-  - Ohne --yes-schreiben wird abgebrochen (Eigentuemer-Vorgabe pruefen!).
-  - Alles oder nichts: bricht ein Schritt ab, wird nicht weitergemacht.
-  - Es wird NIE ein Bereich geschrieben, der zum Flash/EEPROM gehoert —
-    nur RAM. Ob eine Adresse RAM ist, muss vorher ueber den Dump
-    belegt sein (vollstaendig.bin 0x80000000..0x9F0FF800).
+Rules (hard-coded):
+  - Without --flip a different value is NEVER written (--addr not needed).
+  - Without --yes-write the tool aborts (check the owner's rule!).
+  - All or nothing: if one step aborts, nothing further is done.
+  - A region belonging to flash/EEPROM is NEVER written —
+    RAM only. Whether an address is RAM must be proven beforehand
+    from the dump (vollstaendig.bin 0x80000000..0x9F0FF800).
 
-Nicht benutzen, solange die Sicherheitsvorgabe „nur zweites Gehäuse"
-nicht ausdrücklich aufgehoben wurde.
+Do not use as long as the safety rule "second camera body only"
+has not been explicitly lifted.
 """
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def exchange_w(t, tx: bytes) -> bytes:
     t._prepare(1)
     typ = bytes(t.device.read(t.in_ep, 1, timeout=TIMEOUT_MS))
     if typ != b"\x08":
-        raise RuntimeError(f"Typbyte unerwartet: {typ.hex()}")
+        raise RuntimeError(f"Unexpected type byte: {typ.hex()}")
     t._prepare(1)
     return bytes(t.device.read(t.in_ep, FRAME_BYTES, timeout=TIMEOUT_MS))
 
@@ -75,29 +75,29 @@ def exchange_w(t, tx: bytes) -> bytes:
 def write_half(t, addr: int, value: int) -> None:
     r = exchange_w(t, build_write_frame(addr, value))
     if r != ACK:
-        raise RuntimeError(f"Write nicht bestaetigt: {r.hex()} (erwartet ACK {ACK.hex()})")
+        raise RuntimeError(f"Write not acknowledged: {r.hex()} (expected ACK {ACK.hex()})")
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="G81 0x9C-Schreibprobe (stufe: noop | flip)")
+    ap = argparse.ArgumentParser(description="G81 0x9C write probe (stage: noop | flip)")
     ap.add_argument("--noop", action="store_true",
-                    help="Stufe 1: Wert zurueckschreiben (veraendert nichts)")
-    ap.add_argument("--addr", type=lambda s: int(s, 0), help="Stufe 2: Zieladresse (RAM!)")
+                    help="Stage 1: write the value back (changes nothing)")
+    ap.add_argument("--addr", type=lambda s: int(s, 0), help="Stage 2: target address (RAM!)")
     ap.add_argument("--flip", action="store_true",
-                    help="Stufe 2: NOT-Wert schreiben, verifizieren, zurueckschreiben")
-    ap.add_argument("--yes-schreiben", action="store_true",
-                    help="Eigentuemer-Freigabe erklaert: Schreibzugriff jetzt gewollt")
+                    help="Stage 2: write the NOT value, verify, write back")
+    ap.add_argument("--yes-write", action="store_true",
+                    help="owner approval declared: write access is now intended")
     args = ap.parse_args()
 
-    if not args.yes_schreiben:
-        print("ABBRUCH: Schreibzugriff braucht die ausdrueckliche Freigabe "
-              "--yes-schreiben. Doku zunaechst pruefen: "
-              "g81_service_read.py verbietet Schreiben auf diesem Gehaeuse "
-              "explizit (Vorgabe des Eigentuemers).", file=sys.stderr)
+    if not args.yes_write:
+        print("ABORT: write access requires the explicit approval flag "
+              "--yes-write. Check the docs first: "
+              "g81_service_read.py explicitly forbids writing on this camera "
+              "body (owner rule).", file=sys.stderr)
         return 2
 
     if int(args.noop) + int(args.flip) != 1:
-        print("ABBRUCH: genau eine Stufe waehlen (--noop ODER --addr X --flip).",
+        print("ABORT: choose exactly one stage (--noop OR --addr X --flip).",
               file=sys.stderr)
         return 2
 
@@ -106,38 +106,38 @@ def main() -> int:
     t = Transport.open()
 
     if args.noop:
-        addr = getattr(t, "noop_addr", 0x86820000)  # Test-Slot der Leselaeufe
+        addr = getattr(t, "noop_addr", 0x86820000)  # test slot of the read runs
         v = t.read_half(addr)
-        print(f"vorher  {addr:#010x} = {v:#06x}", flush=True)
-        log({"aktion": "noop", "addr": hex(addr), "vor": hex(v)})
+        print(f"before  {addr:#010x} = {v:#06x}", flush=True)
+        log({"action": "noop", "addr": hex(addr), "before": hex(v)})
         write_half(t, addr, v)
         nach = t.read_half(addr)
-        print(f"nachher {addr:#010x} = {nach:#06x}", flush=True)
-        log({"aktion": "noop", "addr": hex(addr), "nach": hex(nach),
+        print(f"after  {addr:#010x} = {nach:#06x}", flush=True)
+        log({"action": "noop", "addr": hex(addr), "after": hex(nach),
              "ok": nach == v})
-        print("→ ACK kam, Wert unveraendert. Op 0x9C akzeptiert." if nach == v
-              else "→ ACHTUNG: Wert nach NOOP-Write anders? Stop!")
+        print("-> ACK received, value unchanged. Op 0x9C accepted." if nach == v
+              else "-> WARNING: value changed after NOOP write? Stop!")
         return 0
 
-    # Stufe 2
+    # Stage 2
     addr = args.addr
     original = t.read_half(addr)
     print(f"original {addr:#010x} = {original:#06x}", flush=True)
-    log({"aktion": "flip", "addr": hex(addr), "original": hex(original)})
+    log({"action": "flip", "addr": hex(addr), "original": hex(original)})
     write_half(t, addr, original ^ 0xFFFF)
     gelesen = t.read_half(addr)
-    print(f"verdreht {addr:#010x} = {gelesen:#06x}", flush=True)
-    log({"aktion": "flip", "addr": hex(addr), "verdreht": hex(gelesen),
-        "erwartet": hex(original ^ 0xFFFF), "veraendert": gelesen != original})
+    print(f"flipped {addr:#010x} = {gelesen:#06x}", flush=True)
+    log({"action": "flip", "addr": hex(addr), "flipped": hex(gelesen),
+        "expected": hex(original ^ 0xFFFF), "changed": gelesen != original})
     if gelesen != (original ^ 0xFFFF):
-        print("→ Schreiben nicht durchgedrungen. Kein Rueckschreiben noetig.", flush=True)
+        print("-> Write did not go through. No write-back needed.", flush=True)
         return 1
     write_half(t, addr, original)
     rest = t.read_half(addr)
-    print(f"zurueck  {addr:#010x} = {rest:#06x}", flush=True)
-    log({"aktion": "flip-revert", "addr": hex(addr), "rest": hex(rest),
+    print(f"restored {addr:#010x} = {rest:#06x}", flush=True)
+    log({"action": "flip-revert", "addr": hex(addr), "restored": hex(rest),
          "ok": rest == original})
-    print("→ Flip und Rueckschreiben verifiziert. Kamera-Zustand unveraendert.",
+    print("-> Flip and write-back verified. Camera state unchanged.",
           flush=True)
     return 0
 
@@ -146,5 +146,5 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except KeyboardInterrupt:
-        print("unterbrochen", file=sys.stderr)
+        print("interrupted", file=sys.stderr)
         raise SystemExit(130)

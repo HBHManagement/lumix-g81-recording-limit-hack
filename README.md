@@ -1,89 +1,89 @@
-# Lumix G81 — Analyse und Aufhebung des 29:59-Video-Limits
+# Lumix G81 — Analysis and Removal of the 29:59 Video Limit
 
-Eigenständige, unabhängige Reverse-Engineering-Analyse der Panasonic Lumix DMC-G81
-(Firmware V1.60, Modellcode MC361) mit dem Ziel, das Video-Aufnahmelimit von
-**29:59** auf **99:59** anzuheben. Alles in diesem Repo ist aus eigener Arbeit
-entstanden und funktioniert ohne Zugriff auf private Referenz-Repositories.
+An independent, self-contained reverse-engineering analysis of the Panasonic
+Lumix DMC-G81 (firmware V1.60, model code MC361) with the goal of raising the
+video recording limit from **29:59** to **99:59**. Everything in this repo is
+the result of independent work and functions without access to any private
+reference repositories.
 
-**Wichtig:** Dieses Repo enthält keine Panasonic-Firmware, keine Dumps und
-**keine kryptografischen Schlüsselwerte**. Die Werkzeuge erwarten, dass du
-selbst ein Firmware-Image besorgst (von der Panasonic-Website) und eigene
-Schlüssel selbst recherchierst (Methode s. unten).
+**Important:** This repo contains no Panasonic firmware, no dumps, and
+**no cryptographic key values**. The tools expect you to obtain a firmware
+image yourself (from the Panasonic website) and to research your own keys
+(method described below).
 
-## Der Weg (Kurzform der Story)
+## The Approach (short version of the story)
 
-1. **RAM-Test:** Über den USB-Vendor-Service-Modus (VID 0x04DA / PID 0x2370)
-   wurde das Live-RAM der Kamera ausgelesen (`tools/g81_service_read.py`) und
-   systematisch nach Darstellungen von 30 Minuten / 1800 Sekunden durchsucht
+1. **RAM test:** The camera's live RAM was read out via the USB vendor service
+   mode (VID 0x04DA / PID 0x2370) (`tools/g81_service_read.py`) and
+   systematically searched for representations of 30 minutes / 1800 seconds
    (`tools/limit_hunt.py`, `tools/const_scan.py`).
-2. **Decode:** Das offizielle Firmware-Update (UPD-Format) wurde zerlegt
-   (`tools/lumix_upd.py`). Die Programm-Module sind AES-128-CBC-verschlüsselt —
-   allerdings mit **reduzierter Rundenzahl** (5 statt 10, bei `avchd_info` 4).
-   Der Schlüssel lässt sich per Key-Schedule-Suche im Klartext-Schatten eines
-   RAM-Dumps rekonstruieren (Methode dokumentiert in
-   `docs/DOKUMENTATION-G81.md`; die konkreten Werte gehören zum eigenen Gerät
-   und sind hier bewusst nicht enthalten).
-3. **Patch:** In der dekodierten `program.bin` wurde die 29:59-Logik lokalisiert
-   (Suchkampagne mit Xref-Analyse `tools/xref_region.py`, Disassembly und
-   Zeitkonstanten-Suche `tools/zeitkonstanten.py`) und gepatcht —
-   Ergebnis-Dokumentation: `docs/BERICHT-29-59-LIMIT.md`.
-4. **Emulator-Verifikation:** Der gepatchte Bereich wurde vor jedem Flashen
-   offline verifiziert (Disassembly/Spot-Checks), bevor irgendetwas ans Gerät ging.
-5. **Safe-Flash:** Das Flashen folgt einem schriftlichen Protokoll mit
-   NOR-Backup, externer Spannungsversorgung, Abbruch-Wächtern und
-   Rollback-Pfad: `docs/SAFE-FLASH-PROTOKOLL.md`.
+2. **Decode:** The official firmware update (UPD format) was dissected
+   (`tools/lumix_upd.py`). The program modules are AES-128-CBC encrypted —
+   however with a **reduced number of rounds** (5 instead of 10; 4 for
+   `avchd_info`). The key can be reconstructed via a key-schedule search in
+   the plaintext shadow of a RAM dump (method documented in
+   `docs/REVERSE-ENGINEERING-G81.md`; the concrete values belong to your own
+   device and are deliberately not included here).
+3. **Patch:** In the decoded `program.bin`, the 29:59 logic was located
+   (search campaign with xref analysis `tools/xref_region.py`, disassembly,
+   and time-constant search `tools/time_constants.py`) and patched —
+   result documentation: `docs/CLIP-LIMIT-29-59-REPORT.md`.
+4. **Emulator verification:** The patched region was verified offline
+   (disassembly/spot checks) before anything ever went near the device.
+5. **Safe flash:** Flashing follows a written protocol with NOR backup,
+   external power supply, abort guards, and a rollback path:
+   `docs/SAFE-FLASH-PROTOCOL.md`.
 
-## Werkzeuge
+## Tools
 
-| Werkzeug | Zweck |
+| Tool | Purpose |
 |---|---|
-| `tools/lumix_upd.py` | UPD-Container inspizieren, extrahieren, Module tabellarisch zeigen |
-| `tools/g81_codec.py` | AES-128-CBC mit reduzierter Rundenzahl (4/5/10), reine Python-Implementierung; Key nur via `--key`/`G81_FW_KEY` |
-| `tools/g81_decode.py` | Modul aus UPD-Container dekodieren (IV aus Modultabelle) |
-| `tools/g81_reencode.py` | Gepatchtes Modul neu verschlüsseln, Hash-Feld (f32) neu rechnen, Container rebuilden |
-| `tools/g81_usb_probe.py` | USB-Deskriptoren der Kamera prüfen (strikt lesend) |
-| `tools/g81_service_read.py` | RAM über den Service-Transport lesen (Op 0x9B/0x5C, nur lesend) |
-| `tools/g81_write_probe.py` | Umkehrbarer Ein-Halbwort-Schreibtest (Op 0x9C, mit harten Sicherheitsregeln) |
-| `tools/limit_hunt.py` | Sucht 30-min-Konstanten in Dumps (alle plausiblen Encodings) |
-| `tools/const_scan.py` | Konstanten-Scan in Addressbereichen |
-| `tools/xref_region.py` / `xref_region2.py` | Xref-Analyse in einer Region |
-| `tools/zeitkonstanten.py` | Suche nach Zeitkonstanten-Mustern in Dumps |
+| `tools/lumix_upd.py` | Inspect, extract UPD containers, show module tables |
+| `tools/g81_codec.py` | AES-128-CBC with reduced round count (4/5/10), pure Python implementation; key only via `--key`/`G81_FW_KEY` |
+| `tools/g81_decode.py` | Decode a module from a UPD container (IV from module table) |
+| `tools/g81_reencode.py` | Re-encrypt a patched module, recompute the hash field (f32), rebuild the container |
+| `tools/g81_usb_probe.py` | Check the camera's USB descriptors (strictly read-only) |
+| `tools/g81_service_read.py` | Read RAM via the service transport (Op 0x9B/0x5C, read-only) |
+| `tools/g81_write_probe.py` | Reversible one-halfword write test (Op 0x9C, with strict safety rules) |
+| `tools/limit_hunt.py` | Search dumps for 30-minute constants (all plausible encodings) |
+| `tools/const_scan.py` | Constant scan in address ranges |
+| `tools/xref_region.py` / `xref_region2.py` | Xref analysis in a region |
+| `tools/time_constants.py` | Search dumps for time-constant patterns |
 
-Alle Tools sind standalone (nur Python-Standardbibliothek; für die USB-Tools
-zusätzlich `pyusb` + `libusb-package`) und nehmen Pfade/Keys als Argumente,
-nicht als Konstanten.
+All tools are standalone (Python standard library only; the USB tools
+additionally need `pyusb` + `libusb-package`) and take paths/keys as
+arguments, not as constants.
 
-## Dokumentation
+## Documentation
 
-- `docs/DOKUMENTATION-G81.md` — vollständige Chronik und Methodik des
-  Reverse-Engineerings (RAM-Weg, Decode, Key-Recovery-Methode, Limit-Suche, Patch)
-- `docs/BERICHT-29-59-LIMIT.md` — Bericht der Limit-Suchkampagne: wo das
-  Limit sitzt und was gepatcht wurde
-- `docs/SAFE-FLASH-PROTOKOLL.md` — Safe-Flash-Protokoll mit Rollback-Weg
+- `docs/REVERSE-ENGINEERING-G81.md` — full chronicle and methodology of the
+  reverse engineering (RAM route, decode, key-recovery method, limit search, patch)
+- `docs/CLIP-LIMIT-29-59-REPORT.md` — report of the limit search campaign: where
+  the limit lives and what was patched
+- `docs/SAFE-FLASH-PROTOCOL.md` — safe-flash protocol with rollback path
 
-## Sicherheit und Haftung
+## Safety and Liability
 
-- **Alles auf eigene Verantwortung.** Ein Firmware-Eingriff kann die Kamera
-  dauerhaft beschädigen und verletzt möglicherweise die Garantie.
-- Dieses Repo liefert **keine fertige Custom-Firmware** und keine Binaries —
-  nur Methodik, Analyse und Werkzeuge.
-- Firmware-Images von Panasonic sind urheberrechtlich geschützt; dekodierte
-  Inhalte nicht weitergeben.
-- Die Schreibwerkzeuge erzwingen bewusst Sicherheitsregeln (zweites Gehäuse,
-  Bestätigungs-Schalter, RAM-only) — umgehen ist zweckfrei, sie sind hart
-  kodiert.
-- Keine Garantie, keine Haftung der Autor:innen. MIT-Lizenz gilt für den Code
-  dieses Repos, nicht für Panasonic-Firmware.
+- **Everything at your own risk.** Tampering with firmware can permanently
+  damage the camera and may void the warranty.
+- This repo provides **no ready-made custom firmware** and no binaries —
+  only methodology, analysis, and tools.
+- Panasonic firmware images are copyrighted; do not redistribute decoded
+  contents.
+- The write tools deliberately enforce safety rules (second enclosure,
+  confirmation switches, RAM-only) — bypassing them is futile; they are
+  hard-coded.
+- No warranty, no liability of the authors. The MIT license applies to this
+  repo's code, not to Panasonic firmware.
 
-## Danksagung
+## Acknowledgements
 
-Die Idee, das Aufnahmelimit über den USB-Service-Modus anzugehen, wurde von
-der Community-getragenen Lumix-Firmware-Forschung inspiriert, die dasselbe
-Verfahren an anderen Lumix-Modellen gezeigt hat (u. a. dem offenen,
-MIT-lizenzierten s5-unlocker-Projekt). Dank an alle, die ihre Erkenntnisse
-veröffentlicht haben — dieses Repo ist ein Versuch, in gleicher Offenheit
-zurückzugeben.
+The idea of tackling the recording limit via the USB service mode was
+inspired by the community-driven Lumix firmware research that demonstrated
+the same procedure on other Lumix models (including the open,
+MIT-licensed s5-unlocker project). Thanks to everyone who has published their
+findings — this repo is an attempt to give back with the same openness.
 
-## Lizenz
+## License
 
-MIT — siehe `LICENSE`.
+MIT — see `LICENSE`.

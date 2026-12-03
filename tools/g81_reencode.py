@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""g81_reencode.py — Baut einen patchbaren UPD-Container wieder zusammen.
+"""g81_reencode.py — Reassembles a patchable UPD container.
 
-Nimmt einen Original-UPD-Container, einen gepatchten (dekodierten) Modul-Inhalt
-und erzeugt einen NEUEN Container, in dem:
+Takes an original UPD container, a patched (decoded) module content
+and produces a NEW container in which:
 
-  1. das Modul mit AES-128-CBC (reduzierte Runden) neu verschlüsselt wird
-     (IV aus der Modultabelle, Schlüssel via --key/Env G81_FW_KEY — KEIN
-     Schlüsselwert in diesem Repo),
-  2. der 32-Byte-Hash in der Modultabelle neu gerechnet und eingetragen wird
-     (siehe Hash-Rezept unten),
-  3. optional der Containertitel (Version) angehoben wird (--title).
+  1. the module is re-encrypted with AES-128-CBC (reduced rounds)
+     (IV from the module table, key via --key/env G81_FW_KEY — NO
+     key value in this repo),
+  2. the 32-byte hash in the module table is recomputed and entered
+     (see the hash recipe below),
+  3. optionally the container title (version) is raised (--title).
 
-Hash-Rezept f32 (32 Byte, 2 × MD5-ähnliche Hälften — implementiert wie in
-docs/DOKUMENTATION-G81.md beschrieben; hier als eigene Python-Fassung):
+Hash recipe f32 (32 bytes, 2 × MD5-like halves — implemented as described
+in docs/REVERSE-ENGINEERING-G81.md; here as an original Python version):
     first16  = blake2b(plain[0:len(plain)//2], digest_size=16)
     second16 = blake2b(plain[len(plain)//2:], digest_size=16)
     f32 = first16 + second16
-(Der Original-Algorithmus ist über die Analyse nachkonstruiert; verify
-prüft gegen den vorhandenen Eintrag des Original-Containers.)
+(The original algorithm was reverse-engineered from analysis; verify
+checks against the existing entry of the original container.)
 
 Beispiel:
-    python3 tools/g81_reencode.py G81__V16.bin program program-gepatcht.bin \
-        --key <32 Hex> --out G81__V16-patched.bin --title G81__V16p
+    python3 tools/g81_reencode.py G81__V16.bin program program-patched.bin \
+        --key <32 hex> --out G81__V16-patched.bin --title G81__V16p
 
-Achtung: Ergebnis ist nicht signiert. Ob und wie eine unsignierte Firmware
-installiert werden kann, ist gerätespezifisch — siehe docs/SAFE-FLASH-PROTOKOLL.md.
+Caution: the result is not signed. Whether and how unsigned firmware can be
+installed is device-specific — see docs/SAFE-FLASH-PROTOCOL.md.
 """
 from __future__ import annotations
 
@@ -71,27 +71,27 @@ def calc_f32(plain: bytes) -> bytes:
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('container', help='Original-UPD-Container')
-    p.add_argument('module', help='Modulname (z. B. program)')
-    p.add_argument('patched', help='gepatchte, dekodierte Modul-Datei (Vielfaches von 16 Byte)')
-    p.add_argument('--key', help='AES-128-Schlüssel, 32 Hex-Zeichen (alternativ Env G81_FW_KEY)')
-    p.add_argument('--out', required=True, help='Ausgabe-Container')
-    p.add_argument('--title', help='neuer Containertitel (z. B. mit angehobener Version)')
+    p.add_argument('container', help='original UPD container')
+    p.add_argument('module', help='module name (e.g. program)')
+    p.add_argument('patched', help='patched, decoded module file (multiple of 16 bytes)')
+    p.add_argument('--key', help='AES-128 key, 32 hex chars (alternatively env G81_FW_KEY)')
+    p.add_argument('--out', required=True, help='output container')
+    p.add_argument('--title', help='new container title (e.g. with raised version)')
     p.add_argument('--verify', action='store_true',
-                   help='f32-Rezept am Original-Modul prüfen (Key nötig), dann erst patchen')
+                   help='verify the f32 recipe on the original module (key required) before patching')
     a = p.parse_args(argv)
 
     blob = bytearray(pathlib.Path(a.container).read_bytes())
     mods = read_table(bytes(blob))
     m = next((x for x in mods if x['name'] == a.module), None)
     if m is None:
-        sys.exit('Modul %r nicht gefunden.' % a.module)
+        sys.exit('Module %r not found.' % a.module)
 
     plain = pathlib.Path(a.patched).read_bytes()
     if len(plain) != m['size']:
-        sys.exit('Größe passt nicht: gepatcht=%d, Tabelle sagt size=%d' % (len(plain), m['size']))
+        sys.exit('Size mismatch: patched=%d, table says size=%d' % (len(plain), m['size']))
     if len(plain) % 16:
-        sys.exit('Modulgröße muss Vielfaches von 16 Byte sein.')
+        sys.exit('Module size must be a multiple of 16 bytes.')
 
     key = g81_codec.load_key(a.key)
     rounds = AVCHD_INFO_ROUNDS if m['name'] == 'avchd_info' else DEFAULT_ROUNDS
@@ -100,15 +100,15 @@ def main(argv=None):
         orig_plain = g81_codec.cbc_decrypt(bytes(blob[m['rel']:m['rel'] + m['size']]),
                                            key, m['iv'], rounds)
         ok = calc_f32(orig_plain) == m['f32']
-        print('verify f32-Rezept am Original: %s' % ('OK' if ok else 'FEHLGESCHLAGEN'))
+        print('verify f32 recipe on original: %s' % ('OK' if ok else 'FAILED'))
         if not ok:
-            sys.exit('f32-Rezept stimmt nicht — Rebuild abgebrochen.')
+            sys.exit('f32 recipe mismatch — rebuild aborted.')
 
     enc = g81_codec.cbc_encrypt(plain, key, m['iv'], rounds)
     blob[m['rel']:m['rel'] + m['size']] = enc
 
     off = MOD_TBL_OFF + m['i'] * MOD_ENTRY_SIZE
-    blob[off + 28:off + 60] = calc_f32(plain)          # f32-Feld (offset 28 im Eintrag)
+    blob[off + 28:off + 60] = calc_f32(plain)          # f32 field (offset 28 in the entry)
     if a.title:
         old = bytes(blob[0:12])
         new = a.title.encode()[:12]
@@ -117,8 +117,8 @@ def main(argv=None):
             blob[len(new):len(old)] = b'\0' * (12 - len(new))
 
     pathlib.Path(a.out).write_bytes(bytes(blob))
-    print('geschrieben: %s (%d Byte, Modul %r, rounds=%d, Titel=%r)'
-          % (a.out, len(blob), m['name'], rounds, a.title or '(unverändert)'))
+    print('written: %s (%d bytes, module %r, rounds=%d, title=%r)'
+          % (a.out, len(blob), m['name'], rounds, a.title or '(unchanged)'))
     return 0
 
 

@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""g81_decode.py — Dekodiert verschlüsselte Module aus einem Lumix-UPD-Container.
+"""g81_decode.py — Decodes encrypted modules from a Lumix UPD container.
 
-Liest die Modultabelle eines UPD/Firmware-Containers (Layout: siehe
-tools/lumix_upd.py), findet das gewünschte Modul und dekodiert seine
-AES-128-CBC-verschlüsselte Sektion mit dem in der Tabelle abgelegten
-IV („f16"-Feld). Der Schlüssel wird NICHT mitgeliefert:
+Reads the module table of a UPD firmware container (layout: see
+tools/lumix_upd.py), finds the requested module and decodes its
+AES-128-CBC-encrypted section using the IV stored in the table
+(the "f16" field). The key is NOT provided:
 
     python3 tools/g81_decode.py G81__V16.bin --key <32 Hex> --module program --out program.bin
     python3 tools/g81_decode.py G81__V16.bin --key <32 Hex> --list
 
-Rundenzahl: Standard 5 (avchd_info: 4). Siehe tools/g81_codec.py.
+Round count: default 5 (avchd_info: 4). See tools/g81_codec.py.
 
-Achtung: Der Container ist urheberrechtlich Panasonic. Dekodierte
-Firmware nur lokal analysieren, nicht weitergeben.
+Caution: the container is copyrighted by Panasonic. Analyze decoded
+firmware locally only; do not redistribute.
 """
 from __future__ import annotations
 
@@ -55,12 +55,12 @@ def read_table(blob: bytes):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('container', help='UPD-Container-Datei (z. B. G81__V16.bin)')
-    p.add_argument('--key', help='AES-128-Schlüssel, 32 Hex-Zeichen (alternativ Env G81_FW_KEY)')
-    p.add_argument('--module', help='Modulname (z. B. program); ohne --module wird nur gelistet')
-    p.add_argument('--list', action='store_true', help='nur Modultabelle zeigen')
-    p.add_argument('--out', help='Ausgabedatei für das dekodierte Modul')
-    p.add_argument('--meta', help='JSON-Ausgabe der Modul-Metadaten')
+    p.add_argument('container', help='UPD container file (e.g. G81__V16.bin)')
+    p.add_argument('--key', help='AES-128 key, 32 hex chars (alternatively env G81_FW_KEY)')
+    p.add_argument('--module', help='module name (e.g. program); without --module only lists the table')
+    p.add_argument('--list', action='store_true', help='only show the module table')
+    p.add_argument('--out', help='output file for the decoded module')
+    p.add_argument('--meta', help='JSON output of the module metadata')
     a = p.parse_args(argv)
 
     blob = pathlib.Path(a.container).read_bytes()
@@ -69,12 +69,12 @@ def main(argv=None):
         for m in mods:
             print('%-12s rel=0x%08x size=%9d dest=0x%08x iv=%s' %
                   (m['name'], m['rel'], m['size'], m['dest'], m['iv']))
-        print('%d Module' % len(mods))
+        print('%d modules' % len(mods))
         return 0
 
     m = next((x for x in mods if x['name'] == a.module), None)
     if m is None:
-        sys.exit('Modul %r nicht in der Tabelle gefunden.' % a.module)
+        sys.exit('Module %r not found in the table.' % a.module)
 
     raw = blob[m['rel']:m['rel'] + m['size']]
     rounds = AVCHD_INFO_ROUNDS if m['name'] == 'avchd_info' else DEFAULT_ROUNDS
@@ -85,7 +85,7 @@ def main(argv=None):
         pathlib.Path(a.meta).write_text(json.dumps(m, indent=2))
     if a.out:
         pathlib.Path(a.out).write_bytes(plain)
-        print('%s: %d Byte dekodiert (rounds=%d) -> %s' % (m['name'], len(plain), rounds, a.out))
+        print('%s: %d bytes decoded (rounds=%d) -> %s' % (m['name'], len(plain), rounds, a.out))
     else:
         sys.stdout.buffer.write(plain)
     return 0

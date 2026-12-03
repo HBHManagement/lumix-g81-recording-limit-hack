@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """
-g81_usb_probe.py — Schritt 0 fuer den Laufzeit-Weg an der Lumix DMC-G81.
+g81_usb_probe.py — step 0 for the runtime path on the Lumix DMC-G81.
 
-STRIKT LESEND. Dieses Skript oeffnet die Kamera nur zum Auslesen der
-USB-Deskriptoren. Es sendet KEIN Service-Kommando, schreibt nichts, aendert
-nichts an der Kamera. Ohne den Schalter --descriptors passiert gar nichts.
+STRICTLY READ-ONLY. This script opens the camera only to read the USB
+descriptors. It sends NO service command, writes nothing, changes
+nothing on the camera. Without the --descriptors flag nothing happens at all.
 
-Zweck: Pruefen, ob die G81 im laufenden Betrieb das Vendor-Service-Interface
-zeigt (Video-ID 0x04DA, Produkt-ID 0x2370, Interface-Klasse ff/a0/b0,
-Bulk OUT 0x01, Bulk IN 0x82, Interrupt IN 0x83). Genau dieses Interface
-benutzt das offene Referenzprojekt s5-unlocker (MIT) an der Lumix S5 mit
-denselben Operationscodes (0x9B lesen / 0x9C schreiben).
+Purpose: check whether the G81 shows the vendor service interface
+while running (vendor ID 0x04DA, product ID 0x2370, interface class ff/a0/b0,
+bulk OUT 0x01, bulk IN 0x82, interrupt IN 0x83). This is exactly the interface
+used by the open reference project s5-unlocker (MIT) on the Lumix S5 with
+the same operation codes (0x9B read / 0x9C write).
 
-Aufruf:
-    python3 g81_usb_probe.py              # nur ioreg/system_profiler, keine Rechte noetig
-    python3 g81_usb_probe.py --descriptors # zusaetzlich pyusb-Deskriptoren (nur lesend)
+Usage:
+    python3 g81_usb_probe.py              # ioreg/system_profiler only, no privileges needed
+    python3 g81_usb_probe.py --descriptors # additionally pyusb descriptors (read-only)
 """
 from __future__ import annotations
 
@@ -24,8 +24,8 @@ import subprocess
 import sys
 
 PANASONIC_VID = 0x04DA
-EXPECTED_PID = {0x2370: "Vendor-Service-Interface (Ziel-Kennung)",
-                0x2372: "PC-Modus",
+EXPECTED_PID = {0x2370: "vendor service interface (target ID)",
+                0x2372: "PC mode",
                 0x2374: "PictBridge/Print"}
 
 
@@ -33,11 +33,11 @@ def run(cmd: list[str]) -> str:
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
     except Exception as exc:  # noqa: BLE001
-        return f"<Fehler: {exc}>"
+        return f"<Error: {exc}>"
 
 
 def via_ioreg() -> list[dict]:
-    """USB-Geraete ueber ioreg auflisten — braucht keine Rechte, kein libusb."""
+    """List USB devices via ioreg — needs no privileges, no libusb."""
     raw = run(["ioreg", "-p", "IOUSB", "-l", "-w", "0"])
     devices: list[dict] = []
     cur: dict | None = None
@@ -105,7 +105,7 @@ def parse_vid_pid(entry: dict) -> tuple[int | None, int | None]:
 
 def main() -> int:
     print("=" * 70)
-    print("G81 USB-PRUEFUNG — nur lesend, keine Kommandos an die Kamera")
+    print("G81 USB CHECK — read-only, no commands sent to the camera")
     print("=" * 70)
 
     entries = via_ioreg()
@@ -119,42 +119,42 @@ def main() -> int:
                               "serial": entry.get("serial")})
 
     if not panasonic:
-        print("\nERGEBNIS: keine Panasonic-Kamera am USB gefunden.")
-        print("-> Kabel anstecken (Datenkabel, nicht nur Ladekabel) und erneut starten.")
+        print("\nRESULT: no Panasonic camera found on USB.")
+        print("-> Plug in the cable (data cable, not charge-only) and try again.")
         return 1
 
-    print(f"\nGefunden: {len(panasonic)} Panasonic-Geraet(e)")
+    print(f"\nFound: {len(panasonic)} Panasonic device(s)")
     for dev in panasonic:
         pid = dev["pid"]
-        label = EXPECTED_PID.get(pid, "unbekannte Kennung")
+        label = EXPECTED_PID.get(pid, "unknown ID")
         print(f"  - {dev['name']}  VID={dev['vid']:#06x}  PID={pid:#06x}  -> {label}")
         if dev.get("serial"):
-            print(f"    (Seriennummer vorhanden, wird nicht protokolliert)")
+            print(f"    (serial number present, not logged)")
 
     target = [d for d in panasonic if d["pid"] == 0x2370]
     print("\n" + "-" * 70)
     if target:
-        print("ERGEBNIS: Ziel-Kennung 0x2370 ist vorhanden.")
+        print("RESULT: target ID 0x2370 is present.")
     else:
-        print("ERGEBNIS: Ziel-Kennung 0x2370 NICHT vorhanden.")
-        print("Hinweis: In den Service-Modus bringen (Tastenkombination siehe")
-        print("         die eigene Service-Mode-Kurzanleitung) und erneut pruefen.")
+        print("RESULT: target ID 0x2370 NOT present.")
+        print("Hint: enter service mode (key combo: see your own service-mode")
+        print("         quick guide) and check again.")
 
     if "--descriptors" in sys.argv:
         print("\n" + "=" * 70)
-        print("DESKRIPTOREN (pyusb, nur lesend)")
+        print("DESCRIPTORS (pyusb, read-only)")
         print("=" * 70)
         try:
             import usb.core  # noqa: PLC0415
         except ImportError:
-            print("pyusb fehlt. Installieren: python3 -m pip install --user pyusb")
+            print("pyusb is missing. Install: python3 -m pip install --user pyusb")
             return 2
         for dev in panasonic:
             if dev["pid"] != 0x2370:
                 continue
             handle = usb.core.find(idVendor=dev["vid"], idProduct=dev["pid"])
             if handle is None:
-                print("Geraet gefunden, aber kein Zugriff (Rechte/Treiber).")
+                print("Device found, but no access (permissions/driver).")
                 continue
             for cfg in handle:
                 print(f"\nConfiguration {cfg.bConfigurationValue}: "
@@ -171,9 +171,9 @@ def main() -> int:
                         print(f"    Endpoint {ep.bEndpointAddress:#04x} "
                               f"{direction} type={ep.bmAttributes & 0x03} "
                               f"maxpacket={ep.wMaxPacketSize}")
-        print("\nErwartet fuer den Service-Transport: Interface ff/a0/b0,")
+        print("\nExpected for the service transport: interface ff/a0/b0,")
         print("Bulk OUT 0x01, Bulk IN 0x82, Interrupt IN 0x83.")
-    print("\nNichts geschrieben, nichts gesendet. Kamera unveraendert.")
+    print("\nNothing written, nothing sent. Camera unchanged.")
     return 0
 
 

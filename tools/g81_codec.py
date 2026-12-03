@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""g81_codec.py — AES-128-CBC-Codec mit reduzierter Rundenzahl für Lumix-UPD-Module.
+"""g81_codec.py — AES-128-CBC codec with a reduced round count for Lumix UPD modules.
 
-Eigene, vollständig in Python implementierte Variante des von Panasonic in
-UPD-Firmware-Modulen verwendeten Verschlüsselungsverfahrens:
+An original, fully Python-implemented variant of the encryption scheme used
+by Panasonic in UPD firmware modules:
 
-  - AES-128 (128-Bit-Key), aber mit REDUZIERTER Rundenzahl:
-      rounds = 5  für die meisten Module (Standard),
-      rounds = 4  für avchd_info,
-      rounds = 10 wäre klassisches AES-128.
-  - Modus: CBC, 16-Byte-Blöcke. Der IV (hier „f16" genannt) ist pro Modul
-    in der Modultabelle des UPD-Containers gespeichert (Feld bei Eintrag+44,
-    die ersten 16 Byte).
-  - Der Schlüssel ist EINUNDVIERZIG Bytes lang und wird NICHT mitgeliefert.
-    Er muss als hexadezimaler String übergeben werden:
-      --key <32 Hex-Zeichen>   oder   Umgebungsvariable G81_FW_KEY
+  - AES-128 (128-bit key), but with a REDUCED round count:
+      rounds = 5  for most modules (default),
+      rounds = 4  for avchd_info,
+      rounds = 10 would be classic AES-128.
+  - Mode: CBC, 16-byte blocks. The IV (called "f16" here) is stored per
+    module in the module table of the UPD container (field at entry+44,
+    first 16 bytes).
+  - The key is SIXTEEN bytes long and is NOT provided.
+    It must be passed as a hexadecimal string:
+      --key <32 hex chars>   or   environment variable G81_FW_KEY
 
-Dieses Repo enthält bewusst KEINE konkreten Schlüsselwerte. Wie ein Key
-selbst recherchiert/rekonstruiert werden kann (Key-Schedule-Suche im
-Klartext-Schatten eines RAM-Dumps), ist in docs/DOKUMENTATION-G81.md
-beschrieben — die Methode ist öffentlich, der eigene Schlüssel gehört
-zum eigenen Gerät bzw. zur eigenen Recherche.
+This repo deliberately contains NO concrete key values. How a key can be
+researched/reconstructed yourself (key-schedule search in the plaintext
+shadow of a RAM dump) is described in docs/REVERSE-ENGINEERING-G81.md —
+the method is public; your own key belongs to your own device and your
+own research.
 
-Nur Standardbibliothek. Ohne --key/--iv erfolgt keine Kryptografie.
+Standard library only. Without --key/--iv no cryptography takes place.
 """
 from __future__ import annotations
 
@@ -55,8 +55,8 @@ RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36]
 
 
 def expand_key(key: bytes, rounds: int) -> list[list[int]]:
-    """Standard-AES-128-Key-Schedule; bei reduzierten Runden werden nur die
-    ersten `rounds` Rundenschlüssel verwendet (exakt das Panasonic-Verhalten)."""
+    """Standard AES-128 key schedule; with reduced rounds only the first
+    `rounds` round keys are used (exactly the Panasonic behavior)."""
     assert len(key) == 16 and rounds in (4, 5, 10)
     words = [list(key[i:i + 4]) for i in range(0, 16, 4)]
     for i in range(4, 4 * (rounds + 1)):
@@ -70,7 +70,7 @@ def expand_key(key: bytes, rounds: int) -> list[list[int]]:
 
 
 def _mix_single(b: list[int]) -> list[int]:
-    """MixColumns auf alle 4 Spalten (s spaltenweise: s[c*4+r])."""
+    """MixColumns over all 4 columns (s column-wise: s[c*4+r])."""
     def x2(x): return ((x << 1) ^ 0x1b) & 0xFF if x & 0x80 else x << 1
     out = [0] * 16
     for c in range(4):
@@ -83,7 +83,7 @@ def _mix_single(b: list[int]) -> list[int]:
 
 
 def _shift_rows(s: list[int]) -> list[int]:
-    # s ist spaltenweise: s[c*4+r]
+    # s is column-wise: s[c*4+r]
     out = [0] * 16
     for r in range(4):
         for c in range(4):
@@ -110,7 +110,7 @@ def encrypt_block(block: bytes, schedule, rounds: int) -> bytes:
         s = _shift_rows(s)
         s = _mix_single(s)
         s = _add_round_key(s, schedule[r])
-    s = [SBOX[b] for b in s]          # letzte Runde ohne MixColumns
+    s = [SBOX[b] for b in s]          # final round without MixColumns
     s = _shift_rows(s)
     s = _add_round_key(s, schedule[rounds])
     return bytes(s)
@@ -170,14 +170,14 @@ def cbc_decrypt(data: bytes, key: bytes, iv: bytes, rounds: int) -> bytes:
 
 
 def load_key(cli_key: str | None) -> bytes:
-    """Key aus --key oder Umgebungsvariable G81_FW_KEY. Kein Default-Wert!"""
+    """Key from --key or environment variable G81_FW_KEY. No default value!"""
     hexstr = cli_key or os.environ.get('G81_FW_KEY')
     if not hexstr:
-        raise SystemExit('Kein Schlüssel: --key <32 Hex-Zeichen> oder Umgebungsvariable G81_FW_KEY.\n'
-                         'Dieses Repo liefert bewusst KEINE Schlüsselwerte mit.')
+        raise SystemExit('No key: --key <32 hex chars> or environment variable G81_FW_KEY.\n'
+                         'This repo deliberately ships NO key values.')
     hexstr = hexstr.strip().lower()
     if len(hexstr) != 32 or any(c not in '0123456789abcdef' for c in hexstr):
-        raise SystemExit('Schlüssel muss genau 32 Hex-Zeichen (16 Byte) sein.')
+        raise SystemExit('Key must be exactly 32 hex characters (16 bytes).')
     return bytes.fromhex(hexstr)
 
 
@@ -185,19 +185,19 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('mode', choices=['e', 'd'], help='e = encrypt, d = decrypt')
-    p.add_argument('iv', help='IV als 32 Hex-Zeichen (z. B. f16-Feld aus der Modultabelle)')
+    p.add_argument('iv', help='IV as 32 hex chars (e.g. f16 field from the module table)')
     p.add_argument('rounds', type=int, choices=[4, 5, 10])
-    p.add_argument('--key', help='AES-128-Schlüssel (32 Hex-Zeichen); alternativ Env G81_FW_KEY')
+    p.add_argument('--key', help='AES-128 key (32 hex chars); alternatively env G81_FW_KEY')
     p.add_argument('infile', nargs='?')
     p.add_argument('outfile', nargs='?')
     a = p.parse_args(argv)
     key = load_key(a.key)
     iv = bytes.fromhex(a.iv.strip().lower())
     if len(iv) != 16:
-        raise SystemExit('IV muss 32 Hex-Zeichen sein.')
+        raise SystemExit('IV must be 32 hex characters.')
     raw = open(a.infile, 'rb').read() if a.infile else sys.stdin.buffer.read()
     if len(raw) % 16:
-        raise SystemExit('Eingabe muss ein Vielfaches von 16 Byte sein.')
+        raise SystemExit('Input must be a multiple of 16 bytes.')
     out = cbc_encrypt(raw, key, iv, a.rounds) if a.mode == 'e' else cbc_decrypt(raw, key, iv, a.rounds)
     if a.outfile:
         open(a.outfile, 'wb').write(out)
