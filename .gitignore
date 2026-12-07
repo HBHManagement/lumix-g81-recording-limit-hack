@@ -1,4 +1,4 @@
-# Keine Firmware, keine Dumps, keine Keys in diesem Repo
+# Never commit firmware, dumps, snapshots, guard logs, or keys
 *.bin
 *.zip
 *.upd
@@ -8,5 +8,7 @@ firmware/
 *.hex
 G81_FW_KEY
 .env
+GUARD-*.jsonl
+g81-*.json
 __pycache__/
 *.pyc

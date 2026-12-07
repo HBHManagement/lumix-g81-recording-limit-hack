@@ -25,7 +25,7 @@
 
 ## 3. USB Service Protocol (Summary)
 
-Vendor bulk interface (`04DA:2370`, typically `OUT 0x01` / `IN 0x82`) using 16-byte frames (`op 0x9B` read, `0x9C` write, `0x5C` 1 KiB block read). Before each bulk transfer, a vendor control transfer (`bmRequestType 0x40`, `bRequest 0`, `wValue 0`, `wIndex 0` for OUT / `1` for IN) is issued. See [01 / tools/g81_service_read.py](../tools/g81_service_read.py) and [tools/g81_write_probe.py](../tools/g81_write_probe.py) for the exact implementation.
+Vendor bulk interface (`04DA:2370`, typically `OUT 0x01` / `IN 0x82`) using 16-byte frames (`op 0x9B` read, `0x9C` write, `0x5C` 1 KiB block read). Before each bulk transfer, a vendor control transfer (`bmRequestType 0x40`, `bRequest 0`, `wValue 0`, `wIndex 0` for OUT / `1` for IN) is issued. See [tools/g81_service_read.py](../tools/g81_service_read.py) and [tools/g81_write_probe.py](../tools/g81_write_probe.py) for the exact implementation.
 
 ## 4. Step-by-Step Procedure (Do Not Skip Steps)
 
