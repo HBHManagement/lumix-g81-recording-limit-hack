@@ -27,6 +27,25 @@ actual video recording (tested past 30 minutes).
 *(Separate limits such as the 4 GB filesystem file split and thermal shutdown
 still apply.)*
 
+## Live-Verified Persistent CFW (4-Byte Patch + RAM Signature Bypass)
+
+Confirmed across a full battery-out power-cycle on a real EU DMC-G81 (V1.60):
+hardware straps force `0x01f74dac = 0` at every boot, so persistent removal
+requires patching the firmware image once and bypassing the ECDSA gate in RAM
+during the SD update:
+
+1. **4-byte Thumb patch in `program` (`VA 0x800bf4a0`, offset `0x9f4a0`):**
+   replace `10 b5 ff f7` with `00 20 70 47` (`movs r0, #0; bx lr`) so
+   `is_eu_limit_active()` always returns `0`.
+2. **Container rebuild (no keys or binaries included here):** re-encrypt the
+   modified tail with 5-round AES-128-CBC, update the section's SHA-256 hash,
+   bump version bytes at both `0x1c..0x1f` and the mirrored inner header
+   `0x2bc..0x2bf` (e.g. `61 01 61 01`), and recompute the outer CRC32 at `0x40`.
+   Name the update file `G80__V17.bin` on the SD card root (`G80__V??.BIN`).
+3. **RAM ECDSA bypass + SD flash:** in USB service mode (`04DA:2370`, **without**
+   pressing Playback `▶` first), set `0x01d9a6cc: 0x0001 -> 0x0000`, unplug USB
+   without powering off, then press `▶` to launch the standard SD firmware update.
+
 ## The Approach (short version of the story)
 
 1. **RAM test:** The camera's live RAM was read out via the USB vendor service

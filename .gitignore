@@ -1,4 +1,5 @@
 # Never commit firmware, dumps, snapshots, guard logs, or keys
+.DS_Store
 *.bin
 *.zip
 *.upd
