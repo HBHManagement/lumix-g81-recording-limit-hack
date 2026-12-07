@@ -6,6 +6,8 @@ video recording limit from **29:59** to **99:59**. Everything in this repo is
 the result of independent work and functions without access to any private
 reference repositories.
 
+**Project showcase:** https://cfw.holmebengt.com (no firmware binaries or keys hosted)
+
 **Important:** This repo contains no Panasonic firmware, no dumps, and
 **no cryptographic key values**. The tools expect you to obtain a firmware
 image yourself (from the Panasonic website) and to research your own keys
