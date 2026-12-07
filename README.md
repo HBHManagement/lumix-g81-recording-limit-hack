@@ -11,6 +11,22 @@ reference repositories.
 image yourself (from the Panasonic website) and to research your own keys
 (method described below).
 
+## Live-Verified Volatile RAM Unlock (Zero Flash Risk)
+
+Confirmed on a real EU-region Lumix DMC-G81 (firmware V1.60): setting a single
+volatile 16-bit RAM flag (**`0x01f74dac`: `0x0000 -> 0x0001`**) over the USB
+service interface removes the `29:59` recording limit in both the display and
+actual video recording (tested past 30 minutes).
+
+- **100 % volatile:** Nothing is written to flash or EEPROM; powering off and
+  removing the battery for ~10 s restores stock behavior (`0x0000`).
+- **Guide & safety checklist:** [`docs/VOLATILE-RAM-UNLOCK.md`](docs/VOLATILE-RAM-UNLOCK.md)
+- **Tools:** `tools/g81_usb_probe.py` -> `tools/g81_service_read.py` ->
+  `tools/g81_vollsnap.py` -> `tools/g81_ram_unlock.py`
+
+*(Separate limits such as the 4 GB filesystem file split and thermal shutdown
+still apply.)*
+
 ## The Approach (short version of the story)
 
 1. **RAM test:** The camera's live RAM was read out via the USB vendor service
@@ -44,6 +60,8 @@ image yourself (from the Panasonic website) and to research your own keys
 | `tools/g81_reencode.py` | Re-encrypt a patched module, recompute the hash field (f32), rebuild the container |
 | `tools/g81_usb_probe.py` | Check the camera's USB descriptors (strictly read-only) |
 | `tools/g81_service_read.py` | Read RAM via the service transport (Op 0x9B/0x5C, read-only) |
+| `tools/g81_vollsnap.py` | Read-only 1 KiB block snapshot before volatile RAM experiments (Op 0x5C) |
+| `tools/g81_ram_unlock.py` | Whitelist-restricted volatile RAM unlock (`0x01f74dac: 0 -> 1`, Op 0x9C) |
 | `tools/g81_write_probe.py` | Reversible one-halfword write test (Op 0x9C, with strict safety rules) |
 | `tools/limit_hunt.py` | Search dumps for 30-minute constants (all plausible encodings) |
 | `tools/const_scan.py` | Constant scan in address ranges |
@@ -56,6 +74,8 @@ arguments, not as constants.
 
 ## Documentation
 
+- `docs/VOLATILE-RAM-UNLOCK.md` — live-verified, zero-flash procedure to lift the
+  29:59 recording limit via a single volatile RAM flag (`0x01f74dac`)
 - `docs/REVERSE-ENGINEERING-G81.md` — full chronicle and methodology of the
   reverse engineering (RAM route, decode, key-recovery method, limit search, patch)
 - `docs/CLIP-LIMIT-29-59-REPORT.md` — report of the limit search campaign: where
