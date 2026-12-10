@@ -92,35 +92,30 @@ class Transport:
             ) from exc
 
         backend = libusb_package.get_libusb1_backend()
-        dev = usb.core.find(idVendor=PANASONIC_VID, idProduct=SERVICE_PID,
-                            backend=backend)
-        if dev is None:
-            raise SystemExit(
-                "No camera with ID 04DA:2370 found.\n"
-                "  - Use a data cable (not a charging cable) with the local computer\n"
-                "  - Turn the camera on; if necessary first enter service mode\n"
-                "    (key combo: your own service-mode quick guide)\n"
-                "  - Check the ID: python3 g81_usb_probe.py"
-            )
-        try:
-            dev.set_configuration()
-        except Exception:  # noqa: BLE001  (already configured is not an error)
-            pass
+        devices = list(usb.core.find(
+            find_all=True, idVendor=PANASONIC_VID, idProduct=SERVICE_PID, backend=backend
+        ))
+        if len(devices) != 1:
+            raise RuntimeError(f"Expected one service-mode camera; found {len(devices)}.")
+        dev = devices[0]
 
-        out_ep = in_ep = None
-        for cfg in dev:
-            for intf in cfg:
-                for ep in intf:
-                    is_in = bool(ep.bEndpointAddress & 0x80)
-                    is_bulk = (ep.bmAttributes & 0x03) == 2
-                    if is_bulk and not is_in and out_ep is None:
-                        out_ep = ep.bEndpointAddress
-                    if is_bulk and is_in and in_ep is None:
-                        in_ep = ep.bEndpointAddress
-        if out_ep is None or in_ep is None:
-            raise SystemExit("Bulk endpoints not found — aborting.")
-        print(f"[i] Endpoints: OUT {out_ep:#04x}  IN {in_ep:#04x}", file=sys.stderr)
-        return cls(dev, out_ep, in_ep)
+        try:
+            config = dev.get_active_configuration()
+        except usb.core.USBError:
+            dev.set_configuration()
+            config = dev.get_active_configuration()
+        matches = [
+            interface for interface in config
+            if (interface.bInterfaceClass, interface.bInterfaceSubClass,
+                interface.bInterfaceProtocol, interface.bAlternateSetting) == (0xFF, 0xA0, 0xB0, 0)
+        ]
+        if len(matches) != 1:
+            raise RuntimeError("The active configuration has no unambiguous service interface.")
+        bulk = {ep.bEndpointAddress for ep in matches[0] if ep.bmAttributes & 3 == 2}
+        if not {0x01, 0x82}.issubset(bulk):
+            raise RuntimeError("Expected service bulk endpoints are unavailable.")
+        print("[i] Service endpoints: OUT 0x01, IN 0x82", file=sys.stderr)
+        return cls(dev, 0x01, 0x82)
 
     # -- Protocol steps ---------------------------------------------
     def _prepare(self, index: int) -> None:
@@ -190,6 +185,23 @@ class Transport:
         return [base + i * step for i in range(count)]
 
 
+
+def check_block(transport, address: int, pause_ms: int) -> int:
+    data = transport.read_block(address, pause_ms)
+    if len(data) != BLOCK_BYTES:
+        raise RuntimeError("Incomplete block response.")
+    print(f"Block {address:#010x}: {len(data)} bytes read")
+    print("first 32 bytes:", data[:32].hex(" "))
+    matches = True
+    for offset in range(0, 16, 2):
+        halfword = transport.read_half(address + offset)
+        expected = int.from_bytes(data[offset:offset + 2], "little")
+        if halfword != expected:
+            matches = False
+            print(f"  MISMATCH @+{offset:#04x}: halfword={halfword:#06x} block={expected:#06x}")
+    print("Cross-check halfword <-> block:", "IDENTICAL" if matches else "MISMATCH")
+    return 0 if matches else 1
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="G81 service transport, read-only")
     ap.add_argument("--check", action="store_true",
@@ -222,7 +234,11 @@ def main() -> int:
             if line:
                 addrs.append(int(line, 0))
 
-    tr = Transport.open()
+    try:
+        tr = Transport.open()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"USB connection failed: {exc}", file=sys.stderr)
+        return 1
 
     if args.section is not None and args.count:
         addrs.extend(tr.range_addrs(args.section, args.count, args.step))
@@ -231,9 +247,12 @@ def main() -> int:
         probe = 0x80000000
         try:
             val = tr.read_half(probe)
-            print(f"OK  read test {probe:#010x} -> {val:#06x}")
-        except Exception as exc:  # noqa: BLE001
-            print(f"Read test failed: {exc}")
+            print(f"Read test {probe:#010x} -> {val:#06x}")
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"Read test failed: {exc}", file=sys.stderr)
+            return 1
+        if val != 0x0012:
+            print("Read test returned an unexpected value for the reference G81.", file=sys.stderr)
             return 1
         if not (addrs or args.block_check is not None or args.dump is not None):
             print("Note: only the read test was run (read-only, nothing sent "
@@ -241,18 +260,11 @@ def main() -> int:
             return 0
 
     if args.block_check is not None:
-        data = tr.read_block(args.block_check, args.pause_ms)
-        print(f"Block {args.block_check:#010x}: {len(data)} bytes read")
-        print("first 32 bytes:", data[:32].hex(" "))
-        ok = True
-        for i in range(8):
-            w = tr.read_half(args.block_check + i * 2)
-            b = int.from_bytes(data[i * 2:i * 2 + 2], "little")
-            if w != b:
-                ok = False
-                print(f"  MISMATCH @+{i * 2:#04x}: halfword={w:#06x} block={b:#06x}")
-        print("Cross-check halfword <-> block:", "IDENTICAL (block mode verified)" if ok else "MISMATCH")
-        return 0 if ok else 1
+        try:
+            return check_block(tr, args.block_check, args.pause_ms)
+        except (OSError, RuntimeError, ValueError, OverflowError) as exc:
+            print(f"Block check failed: {exc}", file=sys.stderr)
+            return 1
 
     if args.dump is not None:
         n = args.blocks or 1
@@ -284,7 +296,7 @@ def main() -> int:
             values[f"{addr:#010x}"] = val
             streak = 0
             print(f"{addr:#010x} = {val:#06x}")
-        except Exception as exc:  # noqa: BLE001
+        except (OSError, RuntimeError, ValueError, OverflowError) as exc:
             errors[f"{addr:#010x}"] = str(exc)
             streak += 1
             print(f"{addr:#010x} = ERROR: {exc}")
@@ -296,7 +308,7 @@ def main() -> int:
         args.out.write_text(json.dumps(
             {"values": values, "errors": errors}, indent=2))
         print(f"\nWritten: {args.out} ({len(values)} values, {len(errors)} errors)")
-    return 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

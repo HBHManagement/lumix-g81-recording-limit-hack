@@ -103,20 +103,42 @@ def parse_vid_pid(entry: dict) -> tuple[int | None, int | None]:
     return num(entry.get("vid")), num(entry.get("pid"))
 
 
+
+def panasonic_devices(entries: list[dict]) -> list[dict]:
+    found = []
+    for entry in entries:
+        vid, pid = parse_vid_pid(entry)
+        if vid == PANASONIC_VID and pid is not None:
+            found.append({"name": entry.get("name"), "vid": vid, "pid": pid,
+                          "serial": bool(entry.get("serial"))})
+    return found
+
+
+def show_descriptors(device) -> bool:
+    service_found = False
+    for config in device:
+        for interface in config:
+            signature = (interface.bInterfaceClass, interface.bInterfaceSubClass,
+                         interface.bInterfaceProtocol)
+            print(f"Interface {interface.bInterfaceNumber}, class={signature}")
+            bulk = set()
+            for endpoint in interface:
+                address = endpoint.bEndpointAddress
+                kind = endpoint.bmAttributes & 3
+                print(f"  Endpoint {address:#04x} type={kind} maxpacket={endpoint.wMaxPacketSize}")
+                if kind == 2:
+                    bulk.add(address)
+            service_found |= signature == (0xFF, 0xA0, 0xB0) and {0x01, 0x82}.issubset(bulk)
+    return service_found
+
 def main() -> int:
     print("=" * 70)
     print("G81 USB CHECK — read-only, no commands sent to the camera")
     print("=" * 70)
 
-    entries = via_ioreg()
-    if not entries:
-        entries = via_system_profiler()
-    panasonic = []
-    for entry in entries:
-        vid, pid = parse_vid_pid(entry)
-        if vid == PANASONIC_VID:
-            panasonic.append({"name": entry.get("name"), "vid": vid, "pid": pid,
-                              "serial": entry.get("serial")})
+    panasonic = panasonic_devices(via_ioreg())
+    if not panasonic:
+        panasonic = panasonic_devices(via_system_profiler())
 
     if not panasonic:
         print("\nRESULT: no Panasonic camera found on USB.")
@@ -139,40 +161,35 @@ def main() -> int:
         print("RESULT: target ID 0x2370 NOT present.")
         print("Hint: enter service mode (key combo: see your own service-mode")
         print("         quick guide) and check again.")
+        return 1
+    if len(target) != 1:
+        print("RESULT: more than one service-mode device found.")
+        return 1
 
     if "--descriptors" in sys.argv:
         print("\n" + "=" * 70)
         print("DESCRIPTORS (pyusb, read-only)")
         print("=" * 70)
         try:
+            import libusb_package  # noqa: PLC0415
             import usb.core  # noqa: PLC0415
         except ImportError:
-            print("pyusb is missing. Install: python3 -m pip install --user pyusb")
+            print("Install pyusb and libusb-package to read USB descriptors.", file=sys.stderr)
             return 2
-        for dev in panasonic:
-            if dev["pid"] != 0x2370:
-                continue
-            handle = usb.core.find(idVendor=dev["vid"], idProduct=dev["pid"])
+        try:
+            backend = libusb_package.get_libusb1_backend()
+            handle = usb.core.find(
+                idVendor=target[0]["vid"], idProduct=target[0]["pid"], backend=backend
+            )
             if handle is None:
-                print("Device found, but no access (permissions/driver).")
-                continue
-            for cfg in handle:
-                print(f"\nConfiguration {cfg.bConfigurationValue}: "
-                      f"{cfg.bNumInterfaces} Interface(s)")
-                for intf in cfg:
-                    print(f"  Interface {intf.bInterfaceNumber} "
-                          f"Alternate {intf.bAlternateSetting}: "
-                          f"class={intf.bInterfaceClass:#04x} "
-                          f"sub={intf.bInterfaceSubClass:#04x} "
-                          f"proto={intf.bInterfaceProtocol:#04x} "
-                          f"({intf.bNumEndpoints} Endpoints)")
-                    for ep in intf:
-                        direction = "IN" if ep.bEndpointAddress & 0x80 else "OUT"
-                        print(f"    Endpoint {ep.bEndpointAddress:#04x} "
-                              f"{direction} type={ep.bmAttributes & 0x03} "
-                              f"maxpacket={ep.wMaxPacketSize}")
-        print("\nExpected for the service transport: interface ff/a0/b0,")
-        print("Bulk OUT 0x01, Bulk IN 0x82, Interrupt IN 0x83.")
+                print("Device found, but descriptors were unavailable.")
+                return 1
+            if not show_descriptors(handle):
+                print("Expected service descriptors were not found.")
+                return 1
+        except (OSError, ValueError) as exc:
+            print(f"Descriptor check failed: {exc}", file=sys.stderr)
+            return 1
     print("\nNothing written, nothing sent. Camera unchanged.")
     return 0
 
