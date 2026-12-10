@@ -92,6 +92,7 @@ the persistent CFW flash.
 |---|---|
 | **[docs/COMPLETE-GUIDE.md](docs/COMPLETE-GUIDE.md)** | **Start here.** Step-by-step guide from download to flash. |
 | [docs/REVERSE-ENGINEERING-G81.md](docs/REVERSE-ENGINEERING-G81.md) | Full technical writeup: firmware format, key recovery, limit location, patch, emulator. |
+| [docs/SAFE-FLASH-PROTOCOL.md](docs/SAFE-FLASH-PROTOCOL.md) | **Pre-flash safety checklist** — 7 phases with tickable checkboxes. Must be completed before flashing. |
 | [docs/VOLATILE-RAM-UNLOCK.md](docs/VOLATILE-RAM-UNLOCK.md) | The zero-flash-risk volatile unlock (set one RAM flag, test, revert). |
 
 ---

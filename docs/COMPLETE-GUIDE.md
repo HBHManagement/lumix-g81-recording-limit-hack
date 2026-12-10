@@ -252,6 +252,11 @@ If successful, you will see `OK`. The signature check is now disabled.
 > remove the battery, or unplug anything during the update. A power loss during
 > flashing can **brick** the camera.
 
+> [!IMPORTANT]
+> Before starting Step 5, work through the **[Safe-Flash Protocol](SAFE-FLASH-PROTOCOL.md)**
+> — a complete pre-flash safety checklist (Phases A–G) with tickable checkboxes
+> that verifies every condition is met before the irreversible write.
+
 ### 5a. Disconnect USB (Without Powering Off)
 
 1. **Unplug the USB cable.** Do NOT turn the camera off.
