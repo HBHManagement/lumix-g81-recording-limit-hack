@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Search the raw ROM dumps for any representation of the recording limit.
 
-Tries the whole family of plausible encodings of 30 minutes / 1800 seconds:
-seconds, minutes, frames at 25/30/50/60 fps, milliseconds, and the
+Searches candidate encodings of 30 minutes / 1800 seconds:
+seconds, minutes, frames at 25/30/60 fps, milliseconds, and the
 "limit + 1" / "limit - 1" neighbours that usually mark a valid range.
 
 Works on both the raw dump and the byte-swapped (plain[i] = raw[i^1]) form.
@@ -55,16 +55,11 @@ def find_all(buf, values, fmt, width):
 def main():
     for path in sys.argv[1:]:
         raw = pathlib.Path(path).read_bytes()
-        plain = bytes(raw[i ^ 1] if i % 2 == 0 and i + 1 < len(raw) else raw[i]
-                      for i in range(len(raw)))
-        # simpler: byte pairs swapped
         plain = bytearray(raw)
         for i in range(0, len(raw) - 1, 2):
             plain[i], plain[i + 1] = raw[i + 1], raw[i]
         plain = bytes(plain)
         print('=== %s (%d B) ===' % (path, len(raw)))
-        for label, form, buf in (('raw', raw, None), ('swapped', plain, None)):
-            pass
         for form, buf in (('raw', raw), ('swapped', plain)):
             total = 0
             for group, values in CANDIDATES.items():
