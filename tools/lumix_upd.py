@@ -25,6 +25,11 @@ import struct
 import sys
 import zlib
 
+if __package__:
+    from .new_outputs import write_new_output
+else:
+    from new_outputs import write_new_output
+
 MAGIC = b"UPD\x00"
 HDR1_OFF = 0x000          # first header
 HDR2_OFF = 0x2A0          # second header (contains data start/length/count)
@@ -278,9 +283,10 @@ def rom_txt_to_bin(path):
 
 
 def cmd_rom(a):
+    from pathlib import Path
+
     b = rom_txt_to_bin(a.file)
-    with open(a.out, "xb") as f:
-        f.write(b)
+    write_new_output(Path(a.out), b)
     print("%s -> %s (%d bytes)" % (a.file, a.out, len(b)))
     print("WARNING: <Model>F dumps contain the camera serial number; <Model>U dumps may contain user/Wi-Fi settings. Do not publish them.")
     return 0

@@ -4,9 +4,11 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import lumix_upd
+import new_outputs
 
 
 class RomBackupTests(unittest.TestCase):
@@ -41,3 +43,21 @@ class RomBackupTests(unittest.TestCase):
         self.assertEqual(self.invoke("H000 AA\n"), 0)
         self.assertEqual(self.output.read_bytes(), bytes.fromhex("AA"))
         self.assertIn("Completeness is unknown", self.errors.getvalue())
+
+    def test_partial_disk_write_keeps_final_name_available_for_retry(self):
+        temporary_file = new_outputs.open_staged_file
+
+        @contextlib.contextmanager
+        def partial_writer(*args, **kwargs):
+            with temporary_file(*args, **kwargs) as stream:
+                original_write = stream.write
+                with patch.object(stream, "write", side_effect=lambda data: original_write(data[:1])):
+                    yield stream
+
+        contents = "#@4:4 : DATA SIZE\nH000 0001,\nH001 0203,\n"
+        with patch.object(new_outputs, "open_staged_file", side_effect=partial_writer):
+            self.assertEqual(self.invoke(contents), 1)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.output.parent.glob(".g81-output-*.tmp")), [])
+        self.assertEqual(self.invoke(contents), 0)
+        self.assertEqual(self.output.read_bytes(), bytes(range(4)))
