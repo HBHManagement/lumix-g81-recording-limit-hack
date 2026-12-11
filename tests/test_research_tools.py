@@ -1,16 +1,30 @@
+import contextlib
+from importlib.util import find_spec
+import io
 from pathlib import Path
 import subprocess
 import struct
 import sys
+import tempfile
 import unittest
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from limit_hunt import CANDIDATES, find_all, summarize_hits
+from xref_region import main as scan_xrefs
 from xref_region2 import REGION_SEQUENCE, sequence_offsets
 
 
 class ResearchToolsTests(unittest.TestCase):
+    @unittest.skipUnless(find_spec("numpy") and find_spec("capstone"), "optional scan dependencies")
+    def test_arm_ldr_with_zero_displacement_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.bin"
+            path.write_bytes(struct.pack("<III", 0xE59F0000, 0, 0x80532000))
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(scan_xrefs([str(path)]), 0)
+        self.assertIn("ARM 0x80507000: ldr r0, [pc]  -> 0x80507008", output.getvalue())
+
     def test_sequence_search_uses_correct_even_byte_offsets(self):
         self.assertEqual(list(sequence_offsets(REGION_SEQUENCE)), [0])
         self.assertEqual(

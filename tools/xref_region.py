@@ -18,6 +18,7 @@ def main(argv=None):
     try:
         import numpy as np
         from capstone import Cs, CS_ARCH_ARM, CS_MODE_LITTLE_ENDIAN, CS_MODE_THUMB, CS_MODE_ARM
+        from capstone.arm_const import ARM_INS_LDR, ARM_OP_MEM, ARM_REG_PC
     except ImportError as exc:
         parser.error(f"missing research dependency: {exc}")
 
@@ -41,6 +42,7 @@ def main(argv=None):
 
     md_arm = Cs(CS_ARCH_ARM, CS_MODE_ARM | CS_MODE_LITTLE_ENDIAN)
     md_thumb = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_LITTLE_ENDIAN)
+    md_arm.detail = md_thumb.detail = True
 
     raw = np.memmap(args.dump, dtype="u1", mode="r")
 
@@ -54,18 +56,18 @@ def main(argv=None):
         found = []
         for md, tag in ((md_arm, "ARM"), (md_thumb, "THUMB")):
             for ins in md.disasm(buf, start_addr):
-                if ins.mnemonic != "ldr" or not ins.op_str.startswith(("r",)):
+                if ins.id != ARM_INS_LDR or ins.writeback:
                     continue
-                if "pc" not in ins.op_str:
+                operands = ins.operands
+                if len(operands) != 2 or operands[1].type != ARM_OP_MEM:
                     continue
-                try:
-                    imm = int(ins.op_str.split("#")[-1].rstrip("]"), 0)
-                except ValueError:
+                memory = operands[1].mem
+                if memory.base != ARM_REG_PC or memory.index:
                     continue
                 if tag == "ARM":
-                    target = ins.address + 8 + imm
+                    target = ins.address + 8 + memory.disp
                 else:
-                    target = ((ins.address + 4) & ~3) + imm
+                    target = ((ins.address + 4) & ~3) + memory.disp
                 if target == lit_addr:
                     found.append(f"{tag} {ins.address:#010x}: {ins.mnemonic} {ins.op_str}  -> {target:#010x}")
         return found
@@ -82,6 +84,7 @@ def main(argv=None):
             for r in refs[:3]:
                 print("       " + r)
     print("\nDONE")
+    return 0
 
 
 if __name__ == '__main__':
