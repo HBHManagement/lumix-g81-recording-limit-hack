@@ -29,6 +29,7 @@ class IgnoreCameraArtifactsTests(unittest.TestCase):
             "sample.HeX", "sample.IMG", "sample.RAW", "sample.DUMP", "DUMPS/export.txt",
             "Firmware/notes.txt", "g81_fw_key", ".ENV", ".env.local", "nested/.ENV.local",
             "Guard-probe.JSONL", "G81-snapshot.JSON",
+            "G81F.TXT", "G81U.TXT", "g80u.txt", "nested/G85f.Txt", ".g81-output-sample.tmp",
         )
         for ignore_case in ("true", "false"):
             for name in filenames:

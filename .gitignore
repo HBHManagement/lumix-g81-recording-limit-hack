@@ -18,6 +18,8 @@
 !.env.template
 [gG][uU][aA][rR][dD]-*.[jJ][sS][oO][nN][lL]
 [gG]81-*.[jJ][sS][oO][nN]
+[gG]8[015][fFuU].[tT][xX][tT]
+.g81-output-*.tmp
 
 # Python bytecode
 __pycache__/
