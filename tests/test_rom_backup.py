@@ -1,6 +1,8 @@
 import contextlib
 import io
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +14,22 @@ import new_outputs
 
 
 class RomBackupTests(unittest.TestCase):
+    def test_closed_stdout_keeps_successful_conversion_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, output = Path(directory) / "rom.txt", Path(directory) / "result.bin"
+            source.write_text("H000 0001\n", encoding="utf-8")
+            receive, send = os.pipe()
+            os.close(receive)
+            try:
+                tool = Path(__file__).resolve().parents[1] / "tools/lumix_upd.py"
+                result = subprocess.run([sys.executable, "-B", str(tool), "romtxt2bin", str(source), str(output)],
+                                        stdout=send, stderr=subprocess.PIPE, text=True, timeout=5)
+            finally:
+                os.close(send)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.read_bytes(), bytes.fromhex("0001"))
+            self.assertIn("serial number", result.stderr)
+
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = directory / "fixture.txt"

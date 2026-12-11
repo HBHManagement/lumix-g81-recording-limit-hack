@@ -26,9 +26,9 @@ import sys
 import zlib
 
 if __package__:
-    from .new_outputs import write_new_output
+    from .new_outputs import print_diagnostic, write_new_output
 else:
-    from new_outputs import write_new_output
+    from new_outputs import print_diagnostic, write_new_output
 
 MAGIC = b"UPD\x00"
 HDR1_OFF = 0x000          # first header
@@ -275,8 +275,8 @@ def rom_txt_to_bin(path):
     if not expected_index:
         raise ValueError("no ROM BACKUP records found")
     if declared_size is None:
-        print("WARNING: ROM BACKUP has no declared DATA SIZE. Completeness is unknown.",
-              file=sys.stderr)
+        print_diagnostic("WARNING: ROM BACKUP has no declared DATA SIZE. Completeness is unknown.",
+                         file=sys.stderr)
     elif len(output) != declared_size:
         raise ValueError("ROM BACKUP data does not match the declared size")
     return bytes(output)
@@ -287,8 +287,10 @@ def cmd_rom(a):
 
     b = rom_txt_to_bin(a.file)
     write_new_output(Path(a.out), b)
-    print("%s -> %s (%d bytes)" % (a.file, a.out, len(b)))
-    print("WARNING: <Model>F dumps contain the camera serial number; <Model>U dumps may contain user/Wi-Fi settings. Do not publish them.")
+    print_diagnostic(f"{a.file} -> {a.out} ({len(b)} bytes)")
+    print_diagnostic("WARNING: <Model>F dumps contain the camera serial number. "
+                     "<Model>U dumps may contain user/Wi-Fi settings. Keep these files local.",
+                     file=sys.stderr)
     return 0
 
 
