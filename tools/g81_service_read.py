@@ -22,6 +22,11 @@ Aufruf:
     python3 g81_service_read.py --read 0x80000000
     python3 g81_service_read.py --read-list addr.txt --out values.json
     python3 g81_service_read.py --section 0x86820000 --count 32
+
+Halfword capture stops after the first read error. A delayed USB response can
+still be pending when a fresh process starts. Recovery between runs remains
+unverified on the camera. With --out, the reader reserves the directory before
+opening USB and saves completed reads on Ctrl+C with exit status 130.
 """
 from __future__ import annotations
 
