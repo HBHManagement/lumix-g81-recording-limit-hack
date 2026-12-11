@@ -1,3 +1,7 @@
+import contextlib
+import errno
+import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +14,55 @@ from tools import new_outputs
 
 
 class NewOutputTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "symlink creation may require Windows privileges")
+    def test_one_directory_is_locked_once_when_named_through_aliases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory) / "outputs"
+            parent.mkdir()
+            alias = parent.with_name("OUTPUTS")
+            if not alias.exists():
+                alias.symlink_to(parent, target_is_directory=True)
+            self.assertTrue(alias.samefile(parent))
+            # Simulate each spelling surviving path canonicalization.
+            with patch.object(Path, "resolve", lambda path: path):
+                with new_outputs.locked_outputs(parent / "a.bin", alias / "b.json"):
+                    with self.assertRaisesRegex(OSError, "Could not lock output directory"):
+                        new_outputs.write_new_output(parent / "other.bin", b"busy")
+
+    @unittest.skipIf(os.name == "nt", "exclusive rename is used on Windows")
+    def test_staged_preflight_requires_links_and_stream_preflight_does_not(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "result.txt"
+            unsupported = OSError(errno.ENOTSUP, "test filesystem does not support hard links")
+            with patch.object(new_outputs.os, "link", side_effect=unsupported) as link:
+                with self.assertRaises(OSError) as exc:
+                    new_outputs.probe_new_destination(path)
+                self.assertEqual(exc.exception.errno, errno.ENOTSUP)
+                new_outputs.probe_new_destination(path, staged=False)
+                link.assert_called_once()
+            self.assertFalse(path.exists())
+            self.assertEqual(list(path.parent.glob(".g81-output-*.tmp")), [])
+
+    @unittest.skipIf(os.name == "nt", "uses the POSIX name length limit")
+    def test_preflight_validates_the_requested_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            too_long = "x" * (os.pathconf(directory, "PC_NAME_MAX") + 1)
+            with self.assertRaises(OSError) as exc:
+                new_outputs.probe_new_destination(Path(directory) / too_long)
+            self.assertEqual(exc.exception.errno, errno.ENAMETOOLONG)
+
+    @unittest.skipIf(os.name == "nt", "exclusive rename consumes the temporary name on Windows")
+    def test_cleanup_warning_leaves_successful_publication_intact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "result.txt"
+            with patch.object(Path, "unlink", side_effect=PermissionError("test cleanup error")), \
+                 contextlib.redirect_stderr(io.StringIO()) as stderr:
+                new_outputs.write_new_output(path, b"complete")
+            leftover, = path.parent.glob(".g81-output-*.tmp")
+            self.assertEqual(path.read_bytes(), b"complete")
+            self.assertTrue(leftover.samefile(path))
+            self.assertIn(f"Published {path}. Temporary file remains at {leftover}", stderr.getvalue())
+
     def test_existing_destination_at_publication_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "result.txt"
