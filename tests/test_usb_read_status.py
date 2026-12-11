@@ -26,8 +26,10 @@ class UsbReadTests(unittest.TestCase):
 
     def test_usb_probe_requires_service_mode(self):
         entry = {"vid": probe.PANASONIC_VID, "pid": 0x2372}
-        with patch.object(probe, "via_ioreg", return_value=[entry]):
-            self.assertEqual(probe.main(), 1)
+        with patch.object(probe, "via_ioreg", return_value=[entry]), patch.object(
+            probe, "via_system_profiler", return_value=[entry]
+        ):
+            self.assertEqual(probe.main([]), 1)
 
     def fake_usb(self, devices):
         backend = ModuleType("libusb_package")
@@ -84,6 +86,9 @@ class UsbReadTests(unittest.TestCase):
             ("--read", "0x100000000"),
             ("--read", "4", "--dump", "0x400"),
             ("--block-check", "0x400", "--pause-ms", "-1"),
+            ("--block-check", "0x400", "--pause-ms", "1" + "0" * 400),
+            ("--blocks", "0", "--outfile", "missing.bin"),
+            ("--pause-ms", "10"),
         )
         for args in requests:
             with self.subTest(args=args), patch.object(reader.Transport, "open") as connect:
@@ -118,3 +123,47 @@ class UsbReadTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Incomplete USB request"):
             reader.Transport(device, 1, 2).read_half(4)
         device.read.assert_not_called()
+
+    def test_missing_report_parent_fails_before_usb_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "missing" / "report.json"
+            with patch.object(reader.Transport, "open") as connect, patch.object(
+                sys, "argv", ["read", "--read", "4", "--out", str(output)]
+            ):
+                with self.assertRaises(SystemExit) as exc:
+                    reader.main()
+            self.assertEqual(exc.exception.code, 2)
+            connect.assert_not_called()
+
+    def test_probe_rejects_misspelled_descriptor_option(self):
+        with patch.object(probe, "via_ioreg") as inventory, self.assertRaises(SystemExit) as exc:
+            probe.main(["--descriptor"])
+        self.assertEqual(exc.exception.code, 2)
+        inventory.assert_not_called()
+
+    def test_inventory_falls_back_when_ioreg_has_only_pc_mode(self):
+        pc = {"vid": probe.PANASONIC_VID, "pid": 0x2372}
+        service = {"vid": probe.PANASONIC_VID, "pid": probe.SERVICE_PID}
+        with patch.object(probe, "via_ioreg", return_value=[pc]), patch.object(
+            probe, "via_system_profiler", return_value=[service]
+        ):
+            self.assertEqual(probe.main([]), 0)
+
+    def test_descriptors_use_pyusb_and_only_the_active_configuration(self):
+        inactive = MagicMock(bInterfaceClass=0xFF, bInterfaceSubClass=0xA0,
+                             bInterfaceProtocol=0xB0, bAlternateSetting=0,
+                             bInterfaceNumber=0)
+        inactive.__iter__.return_value = [
+            SimpleNamespace(bEndpointAddress=address, bmAttributes=2) for address in (1, 0x82)
+        ]
+        device = MagicMock()
+        device.__iter__.return_value = [[inactive]]
+        device.get_active_configuration.side_effect = [[], [inactive]]
+        with self.fake_usb([device]), patch.object(probe, "via_ioreg") as inventory, patch.object(
+            probe, "via_system_profiler"
+        ) as profiler:
+            self.assertEqual(probe.main(["--descriptors"]), 1)
+            self.assertEqual(probe.main(["--descriptors"]), 0)
+        inventory.assert_not_called()
+        profiler.assert_not_called()
+        device.set_configuration.assert_not_called()

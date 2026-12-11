@@ -31,15 +31,19 @@ import sys
 import time
 from itertools import chain
 from pathlib import Path
+from threading import TIMEOUT_MAX
 
 PANASONIC_VID = 0x04DA
 SERVICE_PID = 0x2370
+SERVICE_BULK_OUT = 0x01
+SERVICE_BULK_IN = 0x82
 FRAME_BYTES = 16
 OP_READ = 0x9B
 OP_BLOCK = 0x5C
 BLOCK_BYTES = 1024
 BLOCK_FRAME_BYTES = 1030
 TIMEOUT_MS = 4000
+MAX_PAUSE_MS = int(TIMEOUT_MAX) * 1000
 DEFAULT_PAUSE_MS = 100  # proven community-research default: fast reads have frozen cameras
 
 def frame_sum(buf) -> int:
@@ -58,8 +62,8 @@ def validate_halfword_address(address: int) -> None:
 def validate_block_read(address: int, pause_ms: int) -> None:
     if address < 0 or address % BLOCK_BYTES or address + BLOCK_BYTES > 0xFFFFFFFF:
         raise ValueError("Block address must be aligned with a 32-bit exclusive end.")
-    if pause_ms < 0:
-        raise ValueError("Read delay cannot be negative.")
+    if not 0 <= pause_ms <= MAX_PAUSE_MS:
+        raise ValueError(f"Read delay must be between 0 and {MAX_PAUSE_MS} ms.")
 
 
 def build_read_frame(addr: int) -> bytes:
@@ -84,6 +88,38 @@ def build_block_frame(start: int) -> bytes:
     return bytes(tx)
 
 
+
+def find_service_device():
+    try:
+        import libusb_package
+        import usb.core
+    except ImportError as exc:
+        raise RuntimeError("Install pyusb and libusb-package for USB diagnostics.") from exc
+
+    backend = libusb_package.get_libusb1_backend()
+    devices = list(usb.core.find(
+        find_all=True, idVendor=PANASONIC_VID, idProduct=SERVICE_PID, backend=backend
+    ))
+    if len(devices) != 1:
+        raise RuntimeError(f"Expected one service-mode camera; found {len(devices)}.")
+    return devices[0]
+
+
+def service_interface(configuration):
+    matches = [
+        interface for interface in configuration
+        if (interface.bInterfaceClass, interface.bInterfaceSubClass,
+            interface.bInterfaceProtocol, interface.bAlternateSetting) == (0xFF, 0xA0, 0xB0, 0)
+    ]
+    if len(matches) != 1:
+        raise RuntimeError("The active configuration has no unambiguous service interface.")
+    interface = matches[0]
+    bulk = {ep.bEndpointAddress for ep in interface if ep.bmAttributes & 3 == 2}
+    if not {SERVICE_BULK_OUT, SERVICE_BULK_IN}.issubset(bulk):
+        raise RuntimeError("Expected service bulk endpoints are unavailable.")
+    return interface
+
+
 class Transport:
     """Thin wrapper around pyusb. Read-only operations."""
 
@@ -95,40 +131,18 @@ class Transport:
     # -- Setup ---------------------------------------------------------
     @classmethod
     def open(cls) -> "Transport":
-        try:
-            import libusb_package  # noqa: PLC0415
-            import usb.core  # noqa: PLC0415
-        except ImportError as exc:
-            raise SystemExit(
-                f"Missing: {exc}. Install with:\n"
-                "  python3 -m pip install --user pyusb libusb-package"
-            ) from exc
-
-        backend = libusb_package.get_libusb1_backend()
-        devices = list(usb.core.find(
-            find_all=True, idVendor=PANASONIC_VID, idProduct=SERVICE_PID, backend=backend
-        ))
-        if len(devices) != 1:
-            raise RuntimeError(f"Expected one service-mode camera; found {len(devices)}.")
-        dev = devices[0]
+        dev = find_service_device()
+        from usb.core import USBError
 
         try:
             config = dev.get_active_configuration()
-        except usb.core.USBError:
+        except USBError:
             dev.set_configuration()
             config = dev.get_active_configuration()
-        matches = [
-            interface for interface in config
-            if (interface.bInterfaceClass, interface.bInterfaceSubClass,
-                interface.bInterfaceProtocol, interface.bAlternateSetting) == (0xFF, 0xA0, 0xB0, 0)
-        ]
-        if len(matches) != 1:
-            raise RuntimeError("The active configuration has no unambiguous service interface.")
-        bulk = {ep.bEndpointAddress for ep in matches[0] if ep.bmAttributes & 3 == 2}
-        if not {0x01, 0x82}.issubset(bulk):
-            raise RuntimeError("Expected service bulk endpoints are unavailable.")
-        print("[i] Service endpoints: OUT 0x01, IN 0x82", file=sys.stderr)
-        return cls(dev, 0x01, 0x82)
+        service_interface(config)
+        print(f"[i] Service endpoints: OUT {SERVICE_BULK_OUT:#04x}, IN {SERVICE_BULK_IN:#04x}",
+              file=sys.stderr)
+        return cls(dev, SERVICE_BULK_OUT, SERVICE_BULK_IN)
 
     # -- Protocol steps ---------------------------------------------
     def _prepare(self, index: int) -> None:
@@ -240,6 +254,14 @@ def requested_halfwords(args):
     return addresses, range(args.section, end + 1, args.step)
 
 
+
+def validate_new_destination(path: Path, label: str) -> None:
+    if path.exists() or path.is_symlink():
+        raise ValueError(f"{label} destination already exists: {path}")
+    if not path.parent.is_dir():
+        raise ValueError(f"{label} destination parent is not an existing directory: {path.parent}")
+
+
 def write_read_report(path: Path, values: dict, errors: dict) -> None:
     # Keep earlier observations and address lists intact on a repeated command.
     with path.open("x", encoding="utf-8") as handle:
@@ -268,25 +290,33 @@ def main() -> int:
                     help="read one 1-KiB block (Op 0x5C) and verify against halfword reads")
     ap.add_argument("--dump", type=lambda s: int(s, 0),
                     help="block dump from this address (1024-byte aligned)")
-    ap.add_argument("--blocks", type=int, default=0, help="number of 1-KiB blocks in the dump")
-    ap.add_argument("--pause-ms", type=int, default=DEFAULT_PAUSE_MS,
+    ap.add_argument("--blocks", type=int, help="number of 1-KiB blocks in the dump")
+    ap.add_argument("--pause-ms", type=int,
                     help=f"pause after each block in ms (default {DEFAULT_PAUSE_MS})")
     ap.add_argument("--outfile", type=Path, help="target file of the dump (appended to)")
     args = ap.parse_args()
 
+    pause_ms = DEFAULT_PAUSE_MS if args.pause_ms is None else args.pause_ms
     try:
         addrs, section = requested_halfwords(args)
         has_halfwords = bool(addrs or section)
         modes = (has_halfwords, args.block_check is not None, args.dump is not None)
         if sum(modes) > 1:
             raise ValueError("Choose one halfword, block-check or dump operation.")
+        if args.dump is None and (args.blocks is not None or args.outfile is not None):
+            raise ValueError("--blocks and --outfile require --dump.")
+        if args.pause_ms is not None and args.dump is None and args.block_check is None:
+            raise ValueError("--pause-ms requires --block-check or --dump.")
         if args.block_check is not None:
-            validate_block_read(args.block_check, args.pause_ms)
+            validate_block_read(args.block_check, pause_ms)
+        if args.dump is not None:
+            if args.blocks is not None and args.blocks < 1:
+                raise ValueError("Block count must be positive.")
+            validate_block_read(args.dump, pause_ms)
         if args.out:
             if not has_halfwords:
                 raise ValueError("--out requires requested halfword reads.")
-            if args.out.exists() or args.out.is_symlink():
-                raise ValueError(f"Read report destination already exists: {args.out}")
+            validate_new_destination(args.out, "Read report")
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
 
@@ -313,7 +343,7 @@ def main() -> int:
 
     if args.block_check is not None:
         try:
-            return check_block(tr, args.block_check, args.pause_ms)
+            return check_block(tr, args.block_check, pause_ms)
         except (OSError, RuntimeError, ValueError, OverflowError) as exc:
             print(f"Block check failed: {exc}", file=sys.stderr)
             return 1
@@ -326,7 +356,7 @@ def main() -> int:
             for i in range(n):
                 addr = args.dump + i * BLOCK_BYTES
                 try:
-                    data = tr.read_block(addr, args.pause_ms)
+                    data = tr.read_block(addr, pause_ms)
                 except Exception as exc:  # noqa: BLE001
                     print(f"Block {i} @ {addr:#010x} ERROR: {exc}")
                     print("Aborting — dump is preserved, resume with "

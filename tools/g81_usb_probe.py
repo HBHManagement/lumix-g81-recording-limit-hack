@@ -18,12 +18,13 @@ Usage:
 """
 from __future__ import annotations
 
+import argparse
 import json
 import plistlib
 import subprocess
 import sys
 
-PANASONIC_VID = 0x04DA
+from g81_service_read import PANASONIC_VID, SERVICE_PID, find_service_device, service_interface
 EXPECTED_PID = {0x2370: "vendor service interface (target ID)",
                 0x2372: "PC mode",
                 0x2374: "PictBridge/Print"}
@@ -114,83 +115,47 @@ def panasonic_devices(entries: list[dict]) -> list[dict]:
     return found
 
 
-def show_descriptors(device) -> bool:
-    service_found = False
-    for config in device:
-        for interface in config:
-            signature = (interface.bInterfaceClass, interface.bInterfaceSubClass,
-                         interface.bInterfaceProtocol, interface.bAlternateSetting)
-            print(f"Interface {interface.bInterfaceNumber}, class={signature}")
-            bulk = set()
-            for endpoint in interface:
-                address = endpoint.bEndpointAddress
-                kind = endpoint.bmAttributes & 3
-                print(f"  Endpoint {address:#04x} type={kind} maxpacket={endpoint.wMaxPacketSize}")
-                if kind == 2:
-                    bulk.add(address)
-            service_found |= signature == (0xFF, 0xA0, 0xB0, 0) and {0x01, 0x82}.issubset(bulk)
-    return service_found
-
-def main() -> int:
-    print("=" * 70)
-    print("G81 USB CHECK — read-only, no commands sent to the camera")
-    print("=" * 70)
-
-    panasonic = panasonic_devices(via_ioreg())
-    if not panasonic:
-        panasonic = panasonic_devices(via_system_profiler())
-
-    if not panasonic:
-        print("\nRESULT: no Panasonic camera found on USB.")
-        print("-> Plug in the cable (data cable, not charge-only) and try again.")
+def check_active_descriptors() -> int:
+    try:
+        dev = find_service_device()
+        interface = service_interface(dev.get_active_configuration())
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"Descriptor check failed: {exc}", file=sys.stderr)
         return 1
+    print(f"Service interface {interface.bInterfaceNumber} in the active configuration.")
+    for endpoint in interface:
+        print(f"  Endpoint {endpoint.bEndpointAddress:#04x} type={endpoint.bmAttributes & 3}")
+    return 0
 
-    print(f"\nFound: {len(panasonic)} Panasonic device(s)")
-    for dev in panasonic:
-        pid = dev["pid"]
-        label = EXPECTED_PID.get(pid, "unknown ID")
-        print(f"  - {dev['name']}  VID={dev['vid']:#06x}  PID={pid:#06x}  -> {label}")
-        if dev.get("serial"):
-            print(f"    (serial number present, not logged)")
 
-    target = [d for d in panasonic if d["pid"] == 0x2370]
-    print("\n" + "-" * 70)
-    if target:
-        print("RESULT: target ID 0x2370 is present.")
-    else:
-        print("RESULT: target ID 0x2370 NOT present.")
-        print("Hint: enter service mode (key combo: see your own service-mode")
-        print("         quick guide) and check again.")
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Inspect Panasonic USB service availability.", allow_abbrev=False
+    )
+    parser.add_argument("--descriptors", action="store_true",
+                        help="check the active service interface with PyUSB")
+    args = parser.parse_args(argv)
+    if args.descriptors:
+        return check_active_descriptors()
+
+    devices = panasonic_devices(via_ioreg())
+    if not any(device["pid"] == SERVICE_PID for device in devices):
+        fallback = panasonic_devices(via_system_profiler())
+        if not devices or any(device["pid"] == SERVICE_PID for device in fallback):
+            devices = fallback
+    for device in devices:
+        vid, pid = device["vid"], device["pid"]
+        print(f"  - {device['name']}  VID={vid:#06x}  PID={pid:#06x}  -> "
+              f"{EXPECTED_PID.get(pid, 'unknown ID')}")
+        if device["serial"]:
+            print("    (serial number present, not logged)")
+
+    count = sum(device["pid"] == SERVICE_PID for device in devices)
+    if count != 1:
+        print(f"Expected one service-mode device in the macOS inventory, found {count}.",
+              file=sys.stderr)
         return 1
-    if len(target) != 1:
-        print("RESULT: more than one service-mode device found.")
-        return 1
-
-    if "--descriptors" in sys.argv:
-        print("\n" + "=" * 70)
-        print("DESCRIPTORS (pyusb, read-only)")
-        print("=" * 70)
-        try:
-            import libusb_package  # noqa: PLC0415
-            import usb.core  # noqa: PLC0415
-        except ImportError:
-            print("Install pyusb and libusb-package to read USB descriptors.", file=sys.stderr)
-            return 2
-        try:
-            backend = libusb_package.get_libusb1_backend()
-            candidates = list(usb.core.find(
-                find_all=True, idVendor=target[0]["vid"], idProduct=target[0]["pid"], backend=backend
-            ))
-            if len(candidates) != 1:
-                print("Could not select one device for descriptor inspection.")
-                return 1
-            if not show_descriptors(candidates[0]):
-                print("Expected service descriptors were not found.")
-                return 1
-        except (OSError, ValueError) as exc:
-            print(f"Descriptor check failed: {exc}", file=sys.stderr)
-            return 1
-    print("\nNothing written, nothing sent. Camera unchanged.")
+    print("Service USB ID present in the macOS inventory. Use --descriptors for interface validation.")
     return 0
 
 
