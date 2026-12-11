@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,28 @@ class UsbReadTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"endpoints"):
                 reader.Transport.open()
 
+    def test_transport_configures_only_when_pyusb_reports_configuration_absent(self):
+        service = MagicMock(bInterfaceClass=0xFF, bInterfaceSubClass=0xA0,
+                            bInterfaceProtocol=0xB0, bAlternateSetting=0)
+        service.__iter__.return_value = [
+            SimpleNamespace(bEndpointAddress=address, bmAttributes=2) for address in (0x01, 0x82)
+        ]
+        device = Mock()
+        device.get_active_configuration.side_effect = [OSError(None, "Configuration not set"), [service]]
+        with self.fake_usb([device]):
+            self.assertIs(reader.Transport.open().device, device)
+        device.set_configuration.assert_called_once_with()
+
+        for error in (OSError(errno.EACCES, "access denied"), OSError(errno.ENODEV, "gone"),
+                      OSError(errno.EIO, "Configuration not set")):
+            with self.subTest(error=error):
+                device.reset_mock()
+                device.get_active_configuration.side_effect = error
+                with self.fake_usb([device]), self.assertRaises(OSError) as exc:
+                    reader.Transport.open()
+                self.assertIs(exc.exception, error)
+                device.set_configuration.assert_not_called()
+
     def test_unexpected_probe_value_is_a_failure(self):
         transport = Mock()
         transport.read_half.return_value = 0x0001
@@ -91,6 +114,46 @@ class UsbReadTests(unittest.TestCase):
             self.assertEqual(result["values"], {"0x00000002": 18})
             self.assertEqual(result["errors"], {"0x00000004": "test timeout"})
         self.assertEqual([call.args for call in transport.read_half.call_args_list], [(2,), (4,)])
+
+    def test_halfword_report_keeps_completed_values_when_ctrl_c_interrupts_a_read(self):
+        transport = Mock()
+
+        def read(address):
+            if address == 2:
+                return 18
+            signal.raise_signal(signal.SIGINT)
+
+        transport.read_half.side_effect = read
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "reads.json"
+            result = self.invoke(transport, "--read", "2", "--read", "4", "--read", "6",
+                                 "--out", str(output))
+            self.assertEqual(result, 130)
+            self.assertEqual(json.loads(output.read_text()), {
+                "values": {"0x00000002": 18},
+                "errors": {"0x00000004": "Read interrupted"},
+                "interrupted": True,
+            })
+        self.assertEqual([call.args for call in transport.read_half.call_args_list], [(2,), (4,)])
+
+    def test_closed_stdout_keeps_halfword_report_and_read_status(self):
+        for final_read in (52, TimeoutError("test timeout")):
+            with self.subTest(final_read=final_read), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "reads.json"
+                transport = Mock()
+                transport.read_half.side_effect = [18, final_read]
+                with patch.object(sys.stdout, "write", side_effect=BrokenPipeError("test pipe")):
+                    result = self.invoke(transport, "--read", "2", "--read", "4", "--out", str(output))
+                report = json.loads(output.read_text())
+                self.assertEqual(report["values"]["0x00000002"], 18)
+                self.assertFalse(report["interrupted"])
+                if isinstance(final_read, TimeoutError):
+                    self.assertEqual(result, 1)
+                    self.assertEqual(report["errors"], {"0x00000004": "test timeout"})
+                else:
+                    self.assertEqual(result, 0)
+                    self.assertEqual(report["values"]["0x00000004"], 52)
+                    self.assertEqual(report["errors"], {})
 
     def test_invalid_cli_read_requests_fail_before_usb_connection(self):
         requests = (

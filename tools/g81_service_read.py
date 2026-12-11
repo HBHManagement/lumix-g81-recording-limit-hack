@@ -35,9 +35,9 @@ from pathlib import Path
 from threading import TIMEOUT_MAX
 
 if __package__:
-    from .new_outputs import probe_new_destination, reserve_new_output, write_new_output
+    from .new_outputs import print_diagnostic, probe_new_destination, reserve_new_output, write_new_output
 else:
-    from new_outputs import probe_new_destination, reserve_new_output, write_new_output
+    from new_outputs import print_diagnostic, probe_new_destination, reserve_new_output, write_new_output
 
 PANASONIC_VID = 0x04DA
 SERVICE_PID = 0x2370
@@ -142,12 +142,16 @@ class Transport:
 
         try:
             config = dev.get_active_configuration()
-        except USBError:
+        except USBError as exc:
+            # PyUSB reports a missing active configuration as an unnumbered error.
+            if (exc.errno is not None or getattr(exc, "backend_error_code", None) is not None
+                    or exc.strerror != "Configuration not set"):
+                raise
             dev.set_configuration()
             config = dev.get_active_configuration()
         service_interface(config)
-        print(f"[i] Service endpoints: OUT {SERVICE_BULK_OUT:#04x}, IN {SERVICE_BULK_IN:#04x}",
-              file=sys.stderr)
+        print_diagnostic(f"[i] Service endpoints: OUT {SERVICE_BULK_OUT:#04x}, IN {SERVICE_BULK_IN:#04x}",
+                         file=sys.stderr)
         return cls(dev, SERVICE_BULK_OUT, SERVICE_BULK_IN)
 
     # -- Protocol steps ---------------------------------------------
@@ -269,14 +273,40 @@ def validate_new_destination(path: Path, label: str, *, staged: bool = True) -> 
         raise ValueError(f"{label} destination is unavailable: {exc}") from exc
 
 
-def write_read_report(path: Path, values: dict, errors: dict, *, publish=None) -> None:
-    report = json.dumps({"values": values, "errors": errors}, indent=2) + "\n"
+def write_read_report(path: Path, values: dict, errors: dict, *, interrupted=False, publish=None) -> None:
+    report = json.dumps({"values": values, "errors": errors, "interrupted": interrupted}, indent=2) + "\n"
     data = report.encode("utf-8")
     if publish is None:
         write_new_output(path, data)
     else:
         publish(data)
-    print(f"Written: {path} ({len(values)} values, {len(errors)} errors)")
+    print_diagnostic(f"Written: {path} ({len(values)} values, {len(errors)} errors)")
+
+
+def collect_halfwords(transport, addresses, show):
+    values, errors = {}, {}
+    active = None
+    try:
+        for address in addresses:
+            key = f"{address:#010x}"
+            try:
+                active = key
+                value = transport.read_half(address)
+                active = None
+            except (OSError, RuntimeError, ValueError, OverflowError) as exc:
+                active = None
+                errors[key] = str(exc)
+                show(f"{key} = ERROR: {exc}")
+                show("Stopping after a read error. A delayed response may still be pending.")
+                break
+            values[key] = value
+            show(f"{key} = {value:#06x}")
+    except KeyboardInterrupt:
+        if active is not None:
+            errors[active] = "Read interrupted"
+        print_diagnostic("Halfword capture interrupted.", file=sys.stderr)
+        return values, errors, True
+    return values, errors, False
 
 
 
@@ -311,6 +341,7 @@ def main() -> int:
 def run(args, ap, reservations: ExitStack) -> int:
     pause_ms = DEFAULT_PAUSE_MS if args.pause_ms is None else args.pause_ms
     publish_report = None
+    show = print_diagnostic if args.out else print
     try:
         addrs, section = requested_halfwords(args)
         has_halfwords = bool(addrs or section)
@@ -346,10 +377,10 @@ def run(args, ap, reservations: ExitStack) -> int:
         probe = 0x80000000
         try:
             val = tr.read_half(probe)
-            print(f"Read test {probe:#010x} -> {val:#06x}")
         except (OSError, RuntimeError, ValueError) as exc:
-            print(f"Read test failed: {exc}", file=sys.stderr)
+            print_diagnostic(f"Read test failed: {exc}", file=sys.stderr)
             return 1
+        show(f"Read test {probe:#010x} -> {val:#06x}")
         if val != 0x0012:
             print("Read test returned an unexpected value for the reference G81.", file=sys.stderr)
             return 1
@@ -385,26 +416,22 @@ def run(args, ap, reservations: ExitStack) -> int:
         print(f"Written: {outfile} ({written} blocks, {written * BLOCK_BYTES} bytes)")
         return 0
 
-    values: dict[str, int] = {}
-    errors: dict[str, str] = {}
-    for addr in chain(addrs, section):
-        try:
-            val = tr.read_half(addr)
-            values[f"{addr:#010x}"] = val
-            print(f"{addr:#010x} = {val:#06x}")
-        except (OSError, RuntimeError, ValueError, OverflowError) as exc:
-            errors[f"{addr:#010x}"] = str(exc)
-            print(f"{addr:#010x} = ERROR: {exc}")
-            print("Stopping after a read error. A delayed response may still be pending.")
-            break
+    try:
+        values, errors, interrupted = collect_halfwords(tr, chain(addrs, section), show)
+    except (OSError, ValueError) as exc:
+        print_diagnostic(f"Could not display halfword results: {exc}", file=sys.stderr)
+        return 1
 
     if args.out:
         try:
-            write_read_report(args.out, values, errors, publish=publish_report)
+            write_read_report(args.out, values, errors, interrupted=interrupted, publish=publish_report)
+        except KeyboardInterrupt:
+            print_diagnostic("Read report publication interrupted.", file=sys.stderr)
+            return 130
         except (OSError, ValueError) as exc:
-            print(f"Could not save read report: {exc}", file=sys.stderr)
-            return 1
-    return 1 if errors else 0
+            print_diagnostic(f"Could not save read report: {exc}", file=sys.stderr)
+            return 130 if interrupted else 1
+    return 130 if interrupted else int(bool(errors))
 
 
 if __name__ == "__main__":
