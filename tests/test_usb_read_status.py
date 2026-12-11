@@ -1,5 +1,6 @@
 import contextlib
 import errno
+import inspect
 import io
 import json
 import os
@@ -135,6 +136,38 @@ class UsbReadTests(unittest.TestCase):
                 "interrupted": True,
             })
         self.assertEqual([call.args for call in transport.read_half.call_args_list], [(2,), (4,)])
+
+    def test_ctrl_c_distinguishes_attempts_before_and_after_storing_a_repeated_address(self):
+        collect = reader.collect_halfwords
+        lines, first = inspect.getsourcelines(collect)
+        save_line = next(first + index for index, line in enumerate(lines)
+                         if line.strip() == "values[key] = (attempt, value)")
+        for recorded in (False, True):
+            with self.subTest(recorded=recorded), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "reads.json"
+                transport = Mock()
+                transport.read_half.side_effect = [18, 52]
+                interrupt_line = save_line + int(recorded)
+
+                def interrupt_store(frame, event, _):
+                    if frame.f_code is collect.__code__:
+                        if event == "line" and frame.f_lineno == interrupt_line and frame.f_locals["attempt"] == 1:
+                            signal.raise_signal(signal.SIGINT)
+                        return interrupt_store
+                    return None
+
+                previous = sys.gettrace()
+                sys.settrace(interrupt_store)
+                try:
+                    result = self.invoke(transport, "--read", "2", "--read", "2", "--out", str(output))
+                finally:
+                    sys.settrace(previous)
+                self.assertEqual(result, 130)
+                self.assertEqual(transport.read_half.call_count, 2)
+                report = json.loads(output.read_text())
+                self.assertTrue(report["interrupted"])
+                self.assertEqual(report["values"], {"0x00000002": 52 if recorded else 18})
+                self.assertEqual(report["errors"], {} if recorded else {"0x00000002": "Read interrupted"})
 
     def test_closed_stdout_keeps_halfword_report_and_read_status(self):
         for final_read in (52, TimeoutError("test timeout")):

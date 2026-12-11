@@ -286,27 +286,31 @@ def write_read_report(path: Path, values: dict, errors: dict, *, interrupted=Fal
 def collect_halfwords(transport, addresses, show):
     values, errors = {}, {}
     active = None
+    interrupted = False
     try:
-        for address in addresses:
+        for attempt, address in enumerate(addresses):
             key = f"{address:#010x}"
             try:
-                active = key
+                active = (attempt, key)
                 value = transport.read_half(address)
-                active = None
             except (OSError, RuntimeError, ValueError, OverflowError) as exc:
-                active = None
                 errors[key] = str(exc)
+                active = None
                 show(f"{key} = ERROR: {exc}")
                 show("Stopping after a read error. A delayed response may still be pending.")
                 break
-            values[key] = value
+            values[key] = (attempt, value)
+            active = None
             show(f"{key} = {value:#06x}")
     except KeyboardInterrupt:
         if active is not None:
-            errors[active] = "Read interrupted"
+            attempt, key = active
+            recorded = values.get(key)
+            if (recorded is None or recorded[0] != attempt) and key not in errors:
+                errors[key] = "Read interrupted"
+        interrupted = True
         print_diagnostic("Halfword capture interrupted.", file=sys.stderr)
-        return values, errors, True
-    return values, errors, False
+    return {key: value for key, (_, value) in values.items()}, errors, interrupted
 
 
 
@@ -341,7 +345,7 @@ def main() -> int:
 def run(args, ap, reservations: ExitStack) -> int:
     pause_ms = DEFAULT_PAUSE_MS if args.pause_ms is None else args.pause_ms
     publish_report = None
-    show = print_diagnostic if args.out else print
+    show = print_diagnostic if args.out or args.dump is not None else print
     try:
         addrs, section = requested_halfwords(args)
         has_halfwords = bool(addrs or section)
