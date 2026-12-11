@@ -13,3 +13,4 @@ GUARD-*.jsonl
 g81-*.json
 __pycache__/
 *.pyc
+.g81-output.lock
