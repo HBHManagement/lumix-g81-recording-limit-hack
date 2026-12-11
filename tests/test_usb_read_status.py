@@ -1,6 +1,8 @@
 import contextlib
+import errno
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -77,16 +79,18 @@ class UsbReadTests(unittest.TestCase):
         transport.read_half.return_value = 0x0001
         self.assertEqual(self.invoke(transport, "--check"), 1)
 
-    def test_tolerant_reads_preserve_partial_results_but_fail(self):
+    def test_even_tolerant_reads_stop_before_a_delayed_response_can_be_misattributed(self):
         transport = Mock()
-        transport.read_half.side_effect = [OSError("test"), 18]
+        transport.read_half.side_effect = [18, TimeoutError("test timeout"), 42]
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "reads.json"
-            rc = self.invoke(transport, "--read", "2", "--read", "4", "--tolerant", "--out", str(output))
+            rc = self.invoke(transport, "--read", "2", "--read", "4", "--read", "6",
+                             "--tolerant", "--out", str(output))
             self.assertEqual(rc, 1)
             result = json.loads(output.read_text())
-            self.assertEqual(result["values"], {"0x00000004": 18})
-            self.assertEqual(result["errors"], {"0x00000002": "test"})
+            self.assertEqual(result["values"], {"0x00000002": 18})
+            self.assertEqual(result["errors"], {"0x00000004": "test timeout"})
+        self.assertEqual([call.args for call in transport.read_half.call_args_list], [(2,), (4,)])
 
     def test_invalid_cli_read_requests_fail_before_usb_connection(self):
         requests = (
@@ -177,6 +181,19 @@ class UsbReadTests(unittest.TestCase):
             self.assertFalse(output.exists())
             self.assertEqual(self.invoke(transport, "--read", "4", "--out", str(output)), 0)
             self.assertEqual(json.loads(output.read_text())["values"], {"0x00000004": 18})
+
+    @unittest.skipIf(os.name == "nt", "exclusive rename is used on Windows")
+    def test_unavailable_link_support_blocks_report_before_usb(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            unsupported = OSError(errno.ENOTSUP, "test filesystem does not support hard links")
+            with patch.object(new_outputs.os, "link", side_effect=unsupported), \
+                 patch.object(reader.Transport, "open") as connect, \
+                 patch.object(sys, "argv", ["read", "--read", "4", "--out", str(output)]):
+                with self.assertRaises(SystemExit) as exc:
+                    reader.main()
+            self.assertEqual(exc.exception.code, 2)
+            connect.assert_not_called()
 
     def test_probe_rejects_misspelled_descriptor_option(self):
         with patch.object(probe, "via_ioreg") as inventory, self.assertRaises(SystemExit) as exc:

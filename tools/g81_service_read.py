@@ -261,9 +261,9 @@ def requested_halfwords(args):
 
 
 
-def validate_new_destination(path: Path, label: str) -> None:
+def validate_new_destination(path: Path, label: str, *, staged: bool = True) -> None:
     try:
-        probe_new_destination(path)
+        probe_new_destination(path, staged=staged)
     except (OSError, ValueError) as exc:
         raise ValueError(f"{label} destination is unavailable: {exc}") from exc
 
@@ -288,8 +288,7 @@ def main() -> int:
     ap.add_argument("--step", type=int, help="step size in the range (default 2)")
     ap.add_argument("--out", type=Path, help="save halfword results to a new JSON file")
     ap.add_argument("--tolerant", action="store_true",
-                    help="when mapping: log errors and continue "
-                         "(abort only after 3 consecutive errors)")
+                    help="compatibility flag. Halfword reads stop after the first USB error")
     ap.add_argument("--block-check", type=lambda s: int(s, 0),
                     help="read one 1-KiB block (Op 0x5C) and verify against halfword reads")
     ap.add_argument("--dump", type=lambda s: int(s, 0),
@@ -377,20 +376,16 @@ def main() -> int:
 
     values: dict[str, int] = {}
     errors: dict[str, str] = {}
-    streak = 0
     for addr in chain(addrs, section):
         try:
             val = tr.read_half(addr)
             values[f"{addr:#010x}"] = val
-            streak = 0
             print(f"{addr:#010x} = {val:#06x}")
         except (OSError, RuntimeError, ValueError, OverflowError) as exc:
             errors[f"{addr:#010x}"] = str(exc)
-            streak += 1
             print(f"{addr:#010x} = ERROR: {exc}")
-            if not args.tolerant or streak >= 3:
-                print("Aborting — after a failed validation no further reads are done.")
-                break
+            print("Stopping after a read error. A delayed response may still be pending.")
+            break
 
     if args.out:
         try:
