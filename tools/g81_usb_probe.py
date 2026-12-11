@@ -119,7 +119,7 @@ def show_descriptors(device) -> bool:
     for config in device:
         for interface in config:
             signature = (interface.bInterfaceClass, interface.bInterfaceSubClass,
-                         interface.bInterfaceProtocol)
+                         interface.bInterfaceProtocol, interface.bAlternateSetting)
             print(f"Interface {interface.bInterfaceNumber}, class={signature}")
             bulk = set()
             for endpoint in interface:
@@ -128,7 +128,7 @@ def show_descriptors(device) -> bool:
                 print(f"  Endpoint {address:#04x} type={kind} maxpacket={endpoint.wMaxPacketSize}")
                 if kind == 2:
                     bulk.add(address)
-            service_found |= signature == (0xFF, 0xA0, 0xB0) and {0x01, 0x82}.issubset(bulk)
+            service_found |= signature == (0xFF, 0xA0, 0xB0, 0) and {0x01, 0x82}.issubset(bulk)
     return service_found
 
 def main() -> int:
@@ -178,13 +178,13 @@ def main() -> int:
             return 2
         try:
             backend = libusb_package.get_libusb1_backend()
-            handle = usb.core.find(
-                idVendor=target[0]["vid"], idProduct=target[0]["pid"], backend=backend
-            )
-            if handle is None:
-                print("Device found, but descriptors were unavailable.")
+            candidates = list(usb.core.find(
+                find_all=True, idVendor=target[0]["vid"], idProduct=target[0]["pid"], backend=backend
+            ))
+            if len(candidates) != 1:
+                print("Could not select one device for descriptor inspection.")
                 return 1
-            if not show_descriptors(handle):
+            if not show_descriptors(candidates[0]):
                 print("Expected service descriptors were not found.")
                 return 1
         except (OSError, ValueError) as exc:

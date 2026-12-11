@@ -75,3 +75,46 @@ class UsbReadTests(unittest.TestCase):
             result = json.loads(output.read_text())
             self.assertEqual(result["values"], {"0x00000004": 18})
             self.assertEqual(result["errors"], {"0x00000002": "test"})
+
+    def test_invalid_cli_read_requests_fail_before_usb_connection(self):
+        requests = (
+            ("--section", "4", "--count", "0"),
+            ("--section", "4", "--count", "2", "--step", "-2"),
+            ("--read", "3"),
+            ("--read", "0x100000000"),
+            ("--read", "4", "--dump", "0x400"),
+            ("--block-check", "0x400", "--pause-ms", "-1"),
+        )
+        for args in requests:
+            with self.subTest(args=args), patch.object(reader.Transport, "open") as connect:
+                with patch.object(sys, "argv", ["read", *args]), self.assertRaises(SystemExit) as exc:
+                    reader.main()
+                self.assertEqual(exc.exception.code, 2)
+                connect.assert_not_called()
+
+    def test_existing_read_list_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "addresses.txt"
+            path.write_text("4\n")
+            with patch.object(reader.Transport, "open") as connect, patch.object(
+                sys, "argv", ["read", "--read-list", str(path), "--out", str(path)]
+            ):
+                with self.assertRaises(SystemExit) as exc:
+                    reader.main()
+            self.assertEqual(exc.exception.code, 2)
+            self.assertEqual(path.read_text(), "4\n")
+            connect.assert_not_called()
+
+    def test_negative_block_pause_never_sends_a_request(self):
+        device = Mock()
+        with self.assertRaisesRegex(ValueError, "delay"):
+            reader.Transport(device, 1, 2).read_block(0x400, -1)
+        device.ctrl_transfer.assert_not_called()
+        device.write.assert_not_called()
+
+    def test_short_request_transfer_fails_before_reading_response(self):
+        device = Mock()
+        device.write.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, "Incomplete USB request"):
+            reader.Transport(device, 1, 2).read_half(4)
+        device.read.assert_not_called()

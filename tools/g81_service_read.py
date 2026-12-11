@@ -29,6 +29,7 @@ import argparse
 import json
 import sys
 import time
+from itertools import chain
 from pathlib import Path
 
 PANASONIC_VID = 0x04DA
@@ -47,6 +48,18 @@ def frame_sum(buf) -> int:
     for i in range(1, len(buf) - 2):
         total = (total + buf[i]) & 0xFF
     return total
+
+
+def validate_halfword_address(address: int) -> None:
+    if not 0 <= address <= 0xFFFFFFFE or address % 2:
+        raise ValueError(f"Expected an aligned 32-bit halfword address, got {address:#x}.")
+
+
+def validate_block_read(address: int, pause_ms: int) -> None:
+    if address < 0 or address % BLOCK_BYTES or address + BLOCK_BYTES > 0xFFFFFFFF:
+        raise ValueError("Block address must be aligned with a 32-bit exclusive end.")
+    if pause_ms < 0:
+        raise ValueError("Read delay cannot be negative.")
 
 
 def build_read_frame(addr: int) -> bytes:
@@ -122,10 +135,14 @@ class Transport:
         """Panasonic control request before every transfer (wIndex 0 = OUT, 1 = IN)."""
         self.device.ctrl_transfer(0x40, 0, 0, index, None, timeout=TIMEOUT_MS)
 
-    def read_half(self, addr: int) -> int:
-        tx = build_read_frame(addr)
+    def _send_request(self, frame: bytes) -> None:
         self._prepare(0)
-        self.device.write(self.out_ep, tx, timeout=TIMEOUT_MS)
+        if self.device.write(self.out_ep, frame, timeout=TIMEOUT_MS) != len(frame):
+            raise RuntimeError("Incomplete USB request transfer.")
+
+    def read_half(self, addr: int) -> int:
+        validate_halfword_address(addr)
+        self._send_request(build_read_frame(addr))
 
         self._prepare(1)
         typ = self.device.read(self.in_ep, 1, timeout=TIMEOUT_MS)
@@ -147,11 +164,8 @@ class Transport:
 
     def read_block(self, start: int, pause_ms: int = DEFAULT_PAUSE_MS) -> bytes:
         """1024 bytes from start (must be 1024-byte aligned), Op 0x5C."""
-        if start % BLOCK_BYTES:
-            raise ValueError("Start address is not 1024-byte aligned")
-        tx = build_block_frame(start)
-        self._prepare(0)
-        self.device.write(self.out_ep, tx, timeout=TIMEOUT_MS)
+        validate_block_read(start, pause_ms)
+        self._send_request(build_block_frame(start))
         if pause_ms:
             time.sleep(pause_ms / 1000.0)   # pause per community guidance
         self._prepare(1)
@@ -185,13 +199,11 @@ class Transport:
         return [base + i * step for i in range(count)]
 
 
-
 def check_block(transport, address: int, pause_ms: int) -> int:
     data = transport.read_block(address, pause_ms)
     if len(data) != BLOCK_BYTES:
         raise RuntimeError("Incomplete block response.")
     print(f"Block {address:#010x}: {len(data)} bytes read")
-    print("first 32 bytes:", data[:32].hex(" "))
     matches = True
     for offset in range(0, 16, 2):
         halfword = transport.read_half(address + offset)
@@ -199,8 +211,43 @@ def check_block(transport, address: int, pause_ms: int) -> int:
         if halfword != expected:
             matches = False
             print(f"  MISMATCH @+{offset:#04x}: halfword={halfword:#06x} block={expected:#06x}")
-    print("Cross-check halfword <-> block:", "IDENTICAL" if matches else "MISMATCH")
+    print("First 16 bytes, halfword-to-block cross-check:",
+          "IDENTICAL" if matches else "MISMATCH")
     return 0 if matches else 1
+
+
+def requested_halfwords(args):
+    addresses = list(args.read or [])
+    if args.read_list:
+        with args.read_list.open(encoding="utf-8") as lines:
+            entries = [line.partition("#")[0].strip() for line in lines]
+        listed = [int(entry, 0) for entry in entries if entry]
+        if not listed:
+            raise ValueError("The address list is empty.")
+        addresses.extend(listed)
+    for address in addresses:
+        validate_halfword_address(address)
+
+    if args.section is None:
+        if args.count:
+            raise ValueError("--count requires --section.")
+        return addresses, range(0)
+    if args.count < 1 or args.step < 2 or args.step % 2:
+        raise ValueError("--section requires a positive count and positive even step.")
+    validate_halfword_address(args.section)
+    end = args.section + (args.count - 1) * args.step
+    validate_halfword_address(end)
+    return addresses, range(args.section, end + 1, args.step)
+
+
+def write_read_report(path: Path, values: dict, errors: dict) -> None:
+    # Keep earlier observations and address lists intact on a repeated command.
+    with path.open("x", encoding="utf-8") as handle:
+        json.dump({"values": values, "errors": errors}, handle, indent=2)
+        handle.write("\n")
+    print(f"Written: {path} ({len(values)} values, {len(errors)} errors)")
+
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="G81 service transport, read-only")
@@ -213,7 +260,7 @@ def main() -> int:
                     help="base address for a range")
     ap.add_argument("--count", type=int, default=0, help="number of halfwords in the range")
     ap.add_argument("--step", type=int, default=2, help="step size in the range (default 2)")
-    ap.add_argument("--out", type=Path, help="write result as JSON")
+    ap.add_argument("--out", type=Path, help="save halfword results to a new JSON file")
     ap.add_argument("--tolerant", action="store_true",
                     help="when mapping: log errors and continue "
                          "(abort only after 3 consecutive errors)")
@@ -227,12 +274,21 @@ def main() -> int:
     ap.add_argument("--outfile", type=Path, help="target file of the dump (appended to)")
     args = ap.parse_args()
 
-    addrs: list[int] = list(args.read or [])
-    if args.read_list:
-        for line in args.read_list.read_text().splitlines():
-            line = line.split("#")[0].strip()
-            if line:
-                addrs.append(int(line, 0))
+    try:
+        addrs, section = requested_halfwords(args)
+        has_halfwords = bool(addrs or section)
+        modes = (has_halfwords, args.block_check is not None, args.dump is not None)
+        if sum(modes) > 1:
+            raise ValueError("Choose one halfword, block-check or dump operation.")
+        if args.block_check is not None:
+            validate_block_read(args.block_check, args.pause_ms)
+        if args.out:
+            if not has_halfwords:
+                raise ValueError("--out requires requested halfword reads.")
+            if args.out.exists() or args.out.is_symlink():
+                raise ValueError(f"Read report destination already exists: {args.out}")
+    except (OSError, ValueError) as exc:
+        ap.error(str(exc))
 
     try:
         tr = Transport.open()
@@ -240,10 +296,7 @@ def main() -> int:
         print(f"USB connection failed: {exc}", file=sys.stderr)
         return 1
 
-    if args.section is not None and args.count:
-        addrs.extend(tr.range_addrs(args.section, args.count, args.step))
-
-    if args.check or not (addrs or args.block_check is not None or args.dump is not None):
+    if args.check or not any(modes):
         probe = 0x80000000
         try:
             val = tr.read_half(probe)
@@ -254,9 +307,8 @@ def main() -> int:
         if val != 0x0012:
             print("Read test returned an unexpected value for the reference G81.", file=sys.stderr)
             return 1
-        if not (addrs or args.block_check is not None or args.dump is not None):
-            print("Note: only the read test was run (read-only, nothing sent "
-                  "except op 0x9B).")
+        if not any(modes):
+            print("Read probe completed. USB identity and firmware compatibility are separate checks.")
             return 0
 
     if args.block_check is not None:
@@ -290,7 +342,7 @@ def main() -> int:
     values: dict[str, int] = {}
     errors: dict[str, str] = {}
     streak = 0
-    for addr in addrs:
+    for addr in chain(addrs, section):
         try:
             val = tr.read_half(addr)
             values[f"{addr:#010x}"] = val
@@ -305,9 +357,11 @@ def main() -> int:
                 break
 
     if args.out:
-        args.out.write_text(json.dumps(
-            {"values": values, "errors": errors}, indent=2))
-        print(f"\nWritten: {args.out} ({len(values)} values, {len(errors)} errors)")
+        try:
+            write_read_report(args.out, values, errors)
+        except OSError as exc:
+            print(f"Could not save read report: {exc}", file=sys.stderr)
+            return 1
     return 1 if errors else 0
 
 
