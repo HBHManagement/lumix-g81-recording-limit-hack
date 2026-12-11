@@ -182,6 +182,22 @@ class UsbReadTests(unittest.TestCase):
             self.assertEqual(self.invoke(transport, "--read", "4", "--out", str(output)), 0)
             self.assertEqual(json.loads(output.read_text())["values"], {"0x00000004": 18})
 
+    def test_report_reservation_is_held_before_usb_connection(self):
+        transport = Mock()
+        transport.read_half.return_value = 18
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+
+            def connect():
+                with self.assertRaisesRegex(OSError, "Could not lock output directory"):
+                    new_outputs.write_new_output(output, b"other capture")
+                return transport
+
+            with patch.object(reader.Transport, "open", side_effect=connect), \
+                 patch.object(sys, "argv", ["read", "--read", "4", "--out", str(output)]):
+                self.assertEqual(reader.main(), 0)
+            self.assertEqual(json.loads(output.read_text())["values"], {"0x00000004": 18})
+
     @unittest.skipIf(os.name == "nt", "exclusive rename is used on Windows")
     def test_unavailable_link_support_blocks_report_before_usb(self):
         with tempfile.TemporaryDirectory() as directory:

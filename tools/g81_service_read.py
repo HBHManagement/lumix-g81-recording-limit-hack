@@ -26,6 +26,7 @@ Aufruf:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 import sys
 import time
@@ -34,9 +35,9 @@ from pathlib import Path
 from threading import TIMEOUT_MAX
 
 if __package__:
-    from .new_outputs import probe_new_destination, write_new_output
+    from .new_outputs import probe_new_destination, reserve_new_output, write_new_output
 else:
-    from new_outputs import probe_new_destination, write_new_output
+    from new_outputs import probe_new_destination, reserve_new_output, write_new_output
 
 PANASONIC_VID = 0x04DA
 SERVICE_PID = 0x2370
@@ -268,9 +269,13 @@ def validate_new_destination(path: Path, label: str, *, staged: bool = True) -> 
         raise ValueError(f"{label} destination is unavailable: {exc}") from exc
 
 
-def write_read_report(path: Path, values: dict, errors: dict) -> None:
+def write_read_report(path: Path, values: dict, errors: dict, *, publish=None) -> None:
     report = json.dumps({"values": values, "errors": errors}, indent=2) + "\n"
-    write_new_output(path, report.encode("utf-8"))
+    data = report.encode("utf-8")
+    if publish is None:
+        write_new_output(path, data)
+    else:
+        publish(data)
     print(f"Written: {path} ({len(values)} values, {len(errors)} errors)")
 
 
@@ -299,7 +304,13 @@ def main() -> int:
     ap.add_argument("--outfile", type=Path, help="target file of the dump (appended to)")
     args = ap.parse_args()
 
+    with ExitStack() as reservations:
+        return run(args, ap, reservations)
+
+
+def run(args, ap, reservations: ExitStack) -> int:
     pause_ms = DEFAULT_PAUSE_MS if args.pause_ms is None else args.pause_ms
+    publish_report = None
     try:
         addrs, section = requested_halfwords(args)
         has_halfwords = bool(addrs or section)
@@ -321,7 +332,7 @@ def main() -> int:
         if args.out:
             if not has_halfwords:
                 raise ValueError("--out requires requested halfword reads.")
-            validate_new_destination(args.out, "Read report")
+            publish_report = reservations.enter_context(reserve_new_output(args.out))
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
 
@@ -389,7 +400,7 @@ def main() -> int:
 
     if args.out:
         try:
-            write_read_report(args.out, values, errors)
+            write_read_report(args.out, values, errors, publish=publish_report)
         except (OSError, ValueError) as exc:
             print(f"Could not save read report: {exc}", file=sys.stderr)
             return 1
