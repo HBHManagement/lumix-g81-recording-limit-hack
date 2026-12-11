@@ -3,6 +3,7 @@
 
 Finds all 4-byte words whose value lies in [BASE_LO, BASE_HI], grouped by value,
 and disassembles the preceding context (ARM + Thumb) for the top values on PC-relative LDR.
+ARM candidates are decoded one aligned word at a time. Thumb context is disassembled linearly.
 """
 import argparse
 from pathlib import Path
@@ -47,15 +48,20 @@ def main(argv=None):
     raw = np.memmap(args.dump, dtype="u1", mode="r")
 
 
-    def window_literal_refs(fileoff, back=320):
+    def window_literal_refs(fileoff):
         """Finds instructions before fileoff whose PC-relative LDR points to the literal address."""
         lit_addr = FLASH_BASE + fileoff * 4
-        start = max(0, fileoff * 4 - back)
-        buf = bytes(raw[start:fileoff * 4 + 4])
+        start = max(0, fileoff * 4 - 320)
+        buf = bytes(raw[start:fileoff * 4])
         start_addr = FLASH_BASE + start
+        # A non-instruction word must not hide later, aligned ARM instructions.
+        arm_instructions = (
+            instruction for offset in range(0, len(buf), 4)
+            for instruction in md_arm.disasm(buf[offset:offset + 4], start_addr + offset, count=1)
+        )
         found = []
-        for md, tag in ((md_arm, "ARM"), (md_thumb, "THUMB")):
-            for ins in md.disasm(buf, start_addr):
+        for tag, instructions in (("ARM", arm_instructions), ("THUMB", md_thumb.disasm(buf, start_addr))):
+            for ins in instructions:
                 if ins.id != ARM_INS_LDR or ins.writeback:
                     continue
                 operands = ins.operands

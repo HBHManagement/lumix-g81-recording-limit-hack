@@ -20,10 +20,14 @@ class ResearchToolsTests(unittest.TestCase):
     def test_arm_ldr_with_zero_displacement_is_reported(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "fixture.bin"
-            path.write_bytes(struct.pack("<III", 0xE59F0000, 0, 0x80532000))
-            with contextlib.redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(scan_xrefs([str(path)]), 0)
-        self.assertIn("ARM 0x80507000: ldr r0, [pc]  -> 0x80507008", output.getvalue())
+            for prefix in (b"", b"\xff" * 4):
+                with self.subTest(prefix=prefix):
+                    path.write_bytes(prefix + struct.pack("<III", 0xE59F0000, 0, 0x80532000))
+                    with contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(scan_xrefs([str(path)]), 0)
+                    address = 0x80507000 + len(prefix)
+                    self.assertIn(f"ARM {address:#010x}: ldr r0, [pc]  -> {address + 8:#010x}",
+                                  output.getvalue())
 
     def test_sequence_search_uses_correct_even_byte_offsets(self):
         self.assertEqual(list(sequence_offsets(REGION_SEQUENCE)), [0])
