@@ -36,6 +36,17 @@ class ResearchToolsTests(unittest.TestCase):
             [12],
         )
 
+    @unittest.skipUnless(find_spec("numpy") and find_spec("capstone"), "optional scan dependencies")
+    def test_thumb_reference_is_reported_after_undecodable_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.bin"
+            for prefix in (bytes(4), b"\xff" * 4):
+                with self.subTest(prefix=prefix):
+                    path.write_bytes(prefix + struct.pack("<HHI", 0x4800, 0xBF00, 0x80532000))
+                    with contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(scan_xrefs([str(path)]), 0)
+                    self.assertIn("THUMB 0x80507004: ldr r0, [pc, #0]  -> 0x80507008", output.getvalue())
+
     def test_cli_exposes_path_without_importing_optional_packages(self):
         for name in ("time_constants.py", "xref_region.py", "xref_region2.py"):
             with self.subTest(name=name):

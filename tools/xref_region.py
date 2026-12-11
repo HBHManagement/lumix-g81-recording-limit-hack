@@ -3,7 +3,8 @@
 
 Finds all 4-byte words whose value lies in [BASE_LO, BASE_HI], grouped by value,
 and disassembles the preceding context (ARM + Thumb) for the top values on PC-relative LDR.
-ARM candidates are decoded one aligned word at a time. Thumb context is disassembled linearly.
+ARM candidates are decoded at each word boundary and Thumb candidates at
+each halfword boundary. The matches are possible references in mixed data.
 """
 import argparse
 from pathlib import Path
@@ -54,14 +55,14 @@ def main(argv=None):
         start = max(0, fileoff * 4 - 320)
         buf = bytes(raw[start:fileoff * 4])
         start_addr = FLASH_BASE + start
-        # A non-instruction word must not hide later, aligned ARM instructions.
-        arm_instructions = (
-            instruction for offset in range(0, len(buf), 4)
-            for instruction in md_arm.disasm(buf[offset:offset + 4], start_addr + offset, count=1)
-        )
+        def aligned_instructions(disassembler, alignment):
+            for offset in range(0, len(buf), alignment):
+                # Both ARM and Thumb instructions use at most four bytes.
+                yield from disassembler.disasm(buf[offset:offset + 4], start_addr + offset, count=1)
+
         found = []
-        for tag, instructions in (("ARM", arm_instructions), ("THUMB", md_thumb.disasm(buf, start_addr))):
-            for ins in instructions:
+        for tag, disassembler, alignment in (("ARM", md_arm, 4), ("THUMB", md_thumb, 2)):
+            for ins in aligned_instructions(disassembler, alignment):
                 if ins.id != ARM_INS_LDR or ins.writeback:
                     continue
                 operands = ins.operands
