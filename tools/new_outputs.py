@@ -61,8 +61,16 @@ def locked_outputs(*paths: Path):
 
 def probe_new_destination(path: Path, *, staged: bool = True) -> None:
     """Check the requested path and try its publication method in the same directory."""
+    with reserve_output_directory(path, staged=staged):
+        pass
+
+
+@contextmanager
+def reserve_output_directory(path: Path, *, staged: bool):
+    """Keep the directory lock from preflight through the caller's write."""
     with locked_outputs(path) as directories:
         probe_locked_destination(path, staged=staged, dir_fd=directories[path.parent])
+        yield directories
 
 
 def verify_output_directory(path: Path, dir_fd: int | None) -> None:
@@ -132,10 +140,8 @@ def probe_locked_destination(path: Path, *, staged: bool, dir_fd: int | None) ->
 @contextmanager
 def reserve_new_output(path: Path):
     """Verify a new destination and keep its directory locked through publication."""
-    with locked_outputs(path) as directories:
-        dir_fd = directories[path.parent]
-        probe_locked_destination(path, staged=True, dir_fd=dir_fd)
-        yield partial(write_locked_output, path, dir_fd=dir_fd)
+    with reserve_output_directory(path, staged=True) as directories:
+        yield partial(write_locked_output, path, dir_fd=directories[path.parent])
 
 
 def publish_new_output(staged: Path, path: Path, *, dir_fd: int | None = None) -> None:
@@ -176,12 +182,13 @@ def print_diagnostic(message: str, *, file=None) -> None:
 
 
 def cleanup_output(path: Path, status: str, *, directory: bool = False,
-                   dir_fd: int | None = None) -> bool:
+                   dir_fd: int | None = None, relative: Path | None = None) -> bool:
     try:
-        if directory:
+        if dir_fd is not None:
+            remove = os.rmdir if directory else os.unlink
+            remove(relative if relative is not None else path.name, dir_fd=dir_fd)
+        elif directory:
             path.rmdir()
-        elif dir_fd is not None:
-            os.unlink(path.name, dir_fd=dir_fd)
         else:
             path.unlink()
     except FileNotFoundError:
