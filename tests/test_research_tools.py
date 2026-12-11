@@ -1,11 +1,12 @@
 from pathlib import Path
 import subprocess
+import struct
 import sys
 import unittest
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from limit_hunt import CANDIDATES, find_all
+from limit_hunt import CANDIDATES, find_all, summarize_hits
 from xref_region2 import REGION_SEQUENCE, sequence_offsets
 
 
@@ -38,7 +39,14 @@ class ResearchToolsTests(unittest.TestCase):
                 self.assertIn("files", result.stderr)
 
     def test_duplicate_candidate_values_are_counted_once(self):
-        self.assertEqual(find_all(bytes.fromhex("3012"), [0x1230, 0x1230], "<H", 2),
+        self.assertEqual(list(find_all(bytes.fromhex("3012"), [0x1230, 0x1230], "<H", 2)),
                          [(0x1230, 0, "<H", 2)])
         candidates = [value for values in CANDIDATES.values() for value in values]
         self.assertEqual(len(candidates), len(set(candidates)))
+
+    def test_dense_matches_keep_only_the_first_six_examples(self):
+        value = 0x1230
+        count, examples = summarize_hits(struct.pack("<H", value) * 50_000, [value])
+        self.assertEqual(count, 99_999)
+        self.assertEqual(len(examples), 6)
+        self.assertEqual([match[1] for match in examples], list(range(6)))

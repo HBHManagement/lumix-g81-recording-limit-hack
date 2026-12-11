@@ -39,18 +39,25 @@ def main(argv=None):
             print(f"     file offset {int(i)*2:#x}  RAM {BASE + int(i)*2:#010x}")
 
     print("\n=== Matrix at 0x2BC00 (uint16 grid, 16 per row) ===")
-    for row in range(0, 0x120, 16):
-        off = 0x2BC00 + row * 2
-        vals = [int(x) for x in mm2[off // 2: off // 2 + 16]]
-        print(f"  {off:#08x}: " + " ".join(f"{v:5d}" for v in vals))
+    window_end = min(0x2BE40, len(mm2) * 2)
+    if window_end <= 0x2BC00:
+        print("Matrix unavailable in this dump.")
+    else:
+        print(f"Available bytes: 0x2bc00 through {window_end:#x} (exclusive)")
+        for off in range(0x2BC00, window_end, 32):
+            vals = mm2[off // 2:min((off + 32) // 2, window_end // 2)]
+            print(f"  {off:#08x}: " + " ".join(f"{int(value):5d}" for value in vals))
 
     print("\n=== 0x0708 (1800) near the matrix? ===")
-    lo, hi = 0x2B000 // 2, 0x2E000 // 2
-    sub = mm2[lo:hi]
-    found = np.nonzero(sub == 1800)[0]
-    print(f"  Treffer 1800 im Fenster 0x2B000-0x2E000: {len(found)}")
-    for f in found[:10]:
-        print(f"     RAM {BASE + (lo + int(f)) * 2:#010x}")
+    lo, hi = 0x2B000 // 2, min(0x2E000 // 2, len(mm2))
+    if hi <= lo:
+        print("Search window unavailable in this dump.")
+    else:
+        print(f"Available bytes: {lo * 2:#x} through {hi * 2:#x} (exclusive)")
+        found = np.nonzero(mm2[lo:hi] == 1800)[0]
+        print(f"  Matches in the available window: {len(found)}")
+        for index in found[:10]:
+            print(f"     RAM {BASE + (lo + int(index)) * 2:#010x}")
     print("DONE")
 
 

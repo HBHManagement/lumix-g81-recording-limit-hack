@@ -56,10 +56,16 @@ def main(argv=None):
     raw = np.memmap(args.dump, dtype="u1", mode="r")
     for off in (0x0, 0x1000, 0x10000, 0x2BC00, 0x400000):
         buf = bytes(raw[off:off + 32])
-        ins = list(md.disasm(buf, BASE + off))[:8]
-        print(f"  Offset {off:#08x}: " + " | ".join(f"{i.mnemonic} {i.op_str}" for i in ins))
+        if len(buf) < 2:
+            print(f"  Offset {off:#08x}: unavailable in this dump")
+            continue
+        instructions = list(md.disasm(buf, BASE + off))[:8]
+        detail = " | ".join(f"{i.mnemonic} {i.op_str}" for i in instructions)
+        print(f"  Offset {off:#08x} ({len(buf)} bytes): {detail or 'no decoded instructions'}")
     print("\n=== hexdump around file offset 0x2BC00 ===")
     buf = bytes(raw[0x2BBE0:0x2BC60])
+    if not buf:
+        print("Hexdump window unavailable in this dump.")
     for i in range(0, len(buf), 16):
         print(f"  {0x2BBE0+i:#08x}: " + " ".join(f"{b:02x}" for b in buf[i:i+16]))
     print("DONE")

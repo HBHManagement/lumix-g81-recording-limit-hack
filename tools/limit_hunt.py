@@ -11,6 +11,8 @@ Usage: python3 tools/limit_hunt.py <file> [<file> ...]
 Read-only.
 """
 import argparse
+from heapq import nsmallest
+from operator import itemgetter
 from pathlib import Path
 import struct
 
@@ -34,7 +36,6 @@ PATTERNS = [(fmt, w) for fmt, w in (('<H', 2), ('<I', 4), ('>H', 2), ('>I', 4))]
 
 
 def find_all(buf, values, fmt, width):
-    hits = []
     for v in dict.fromkeys(values):
         try:
             pat = struct.pack(fmt, v)
@@ -45,9 +46,22 @@ def find_all(buf, values, fmt, width):
             i = buf.find(pat, start)
             if i < 0:
                 break
-            hits.append((v, i, fmt, width))
+            yield v, i, fmt, width
             start = i + 1
-    return hits
+
+
+def summarize_hits(buf, values):
+    total = 0
+
+    def counted_matches():
+        nonlocal total
+        for fmt, width in PATTERNS:
+            for hit in find_all(buf, values, fmt, width):
+                total += 1
+                yield hit
+
+    first = nsmallest(6, counted_matches(), key=itemgetter(1))
+    return total, first
 
 
 def main(argv=None):
@@ -61,20 +75,16 @@ def main(argv=None):
         plain = bytearray(raw)
         for i in range(0, len(raw) - 1, 2):
             plain[i], plain[i + 1] = raw[i + 1], raw[i]
-        plain = bytes(plain)
         print('=== %s (%d B) ===' % (path, len(raw)))
         for form, buf in (('raw', raw), ('swapped', plain)):
             total = 0
             for group, values in CANDIDATES.items():
-                hits = []
-                for fmt, width in PATTERNS:
-                    hits += find_all(buf, values, fmt, width)
-                if hits:
-                    total += len(hits)
-                    for v, off, fmt, width in sorted(hits, key=lambda h: h[1])[:6]:
-                        exp = len(buf) / (256 ** width)
-                        print('  [%s] %-26s %-4s %8d @0x%05x  (chance %.2f)'
-                              % (form, group, fmt, v, off, exp))
+                count, first = summarize_hits(buf, values)
+                total += count
+                for v, off, fmt, width in first:
+                    exp = len(buf) / (256 ** width)
+                    print('  [%s] %-26s %-4s %8d @0x%05x  (chance %.2f)'
+                          % (form, group, fmt, v, off, exp))
             print('  -- %s: %d Treffer gesamt' % (form, total))
 
 
