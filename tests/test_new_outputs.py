@@ -86,6 +86,66 @@ class NewOutputTests(unittest.TestCase):
                 publish(b"ours")
             self.assertEqual(path.read_bytes(), b"ours")
 
+    @unittest.skipIf(os.name == "nt", "POSIX directory descriptors")
+    def test_reservation_uses_the_locked_directory_descriptor_for_staging(self):
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "result.txt"
+            flock = fcntl.flock
+            descriptors = []
+            stage = new_outputs.open_staged_file
+
+            def lock(descriptor, operation):
+                flock(descriptor, operation)
+                descriptors.append(descriptor)
+
+            def open_staged_file(temporary, dir_fd):
+                self.assertEqual(descriptors, [dir_fd])
+                return stage(temporary, dir_fd)
+
+            with patch.object(fcntl, "flock", side_effect=lock), \
+                 patch.object(new_outputs, "open_staged_file", side_effect=open_staged_file):
+                with new_outputs.reserve_new_output(path) as publish:
+                    publish(b"ours")
+            self.assertEqual(path.read_bytes(), b"ours")
+
+    @unittest.skipIf(os.name == "nt", "renaming an open directory is tested on POSIX")
+    def test_publisher_reports_when_the_final_path_refers_to_another_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory) / "outputs"
+            parent.mkdir()
+            renamed = parent.with_name("moved")
+            path = parent / "result.txt"
+            publish = new_outputs.publish_new_output
+
+            def replace_parent_after_publication(staged, destination, **kwargs):
+                publish(staged, destination, **kwargs)
+                parent.rename(renamed)
+                parent.mkdir()
+                path.write_bytes(b"competing result")
+
+            with patch.object(new_outputs, "publish_new_output", side_effect=replace_parent_after_publication):
+                with self.assertRaisesRegex(OSError, "Could not confirm the published file"):
+                    new_outputs.write_new_output(path, b"complete")
+            self.assertEqual(path.read_bytes(), b"competing result")
+            self.assertEqual((renamed / path.name).read_bytes(), b"complete")
+            self.assertEqual(list(renamed.glob(".g81-output-*.tmp")), [])
+
+    def test_closed_stdout_does_not_change_subprocess_exit_status(self):
+        command = (
+            "from tools.new_outputs import print_diagnostic; "
+            "print_diagnostic('optional message'); raise SystemExit(130)"
+        )
+        receiver, sender = os.pipe()
+        os.close(receiver)
+        try:
+            result = subprocess.run([sys.executable, "-B", "-c", command], cwd=ROOT, stdout=sender,
+                                    stderr=subprocess.PIPE, timeout=5)
+        finally:
+            os.close(sender)
+        self.assertEqual(result.returncode, 130, result.stderr.decode(errors="replace"))
+
     @unittest.skipIf(os.name == "nt", "exclusive rename consumes the temporary name on Windows")
     def test_cleanup_warning_leaves_successful_publication_intact(self):
         with tempfile.TemporaryDirectory() as directory:

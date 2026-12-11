@@ -23,55 +23,68 @@ def validate_output_name(path: Path) -> None:
 
 @contextmanager
 def locked_outputs(*paths: Path):
-    """Hold an advisory lock in each destination directory until publication ends."""
+    """Hold advisory locks and yield the POSIX descriptors by requested parent."""
     for path in paths:
         validate_output_name(path)
-    directories = sorted({path.parent.resolve() for path in paths})
-    seen = set()
+    parents = {path.parent: path.parent.resolve() for path in paths}
+    by_identity = {}
+    by_directory = {}
     with ExitStack() as locks:
-        for directory in directories:
+        for directory in sorted(set(parents.values())):
             try:
                 if os.name == "nt":
-                    stream = locks.enter_context((directory / LOCK_NAME).open("a+b"))
+                    descriptor = None
                     info = directory.stat()
                 else:
                     descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
                     locks.callback(os.close, descriptor)
                     info = os.fstat(descriptor)
                 identity = (info.st_dev, info.st_ino)
-                if identity in seen:
+                if identity in by_identity:
+                    by_directory[directory] = by_identity[identity]
                     continue
                 if os.name == "nt":
                     import msvcrt
 
+                    stream = locks.enter_context((directory / LOCK_NAME).open("a+b"))
                     stream.seek(0)
                     msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
                 else:
                     import fcntl
 
                     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                seen.add(identity)
+                by_identity[identity] = by_directory[directory] = descriptor
             except OSError as exc:
                 raise OSError(f"Could not lock output directory {directory}: {exc}") from exc
-        yield
+        yield {parent: by_directory[directory] for parent, directory in parents.items()}
 
 
 def probe_new_destination(path: Path, *, staged: bool = True) -> None:
     """Check the requested path and try its publication method in the same directory."""
-    with locked_outputs(path), open_output_directory(path) as dir_fd:
-        probe_locked_destination(path, staged=staged, dir_fd=dir_fd)
+    with locked_outputs(path) as directories:
+        probe_locked_destination(path, staged=staged, dir_fd=directories[path.parent])
 
 
-@contextmanager
-def open_output_directory(path: Path):
-    if os.name == "nt":
-        yield None
+def verify_output_directory(path: Path, dir_fd: int | None) -> None:
+    if dir_fd is None:
         return
-    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        yield descriptor
-    finally:
-        os.close(descriptor)
+        current = path.parent.stat()
+    except OSError as exc:
+        raise OSError(f"Requested output directory is unavailable: {path.parent}: {exc}") from exc
+    if not os.path.samestat(current, os.fstat(dir_fd)):
+        raise OSError(f"Requested output directory changed: {path.parent}")
+
+
+def verify_published_output(path: Path, expected) -> None:
+    message = (f"Could not confirm the published file at {path}. "
+               "The output may remain in the original directory.")
+    try:
+        current = path.lstat()
+    except OSError as exc:
+        raise OSError(message) from exc
+    if not os.path.samestat(current, expected):
+        raise OSError(message)
 
 
 def temporary_sibling(path: Path, purpose: str) -> Path:
@@ -81,14 +94,19 @@ def temporary_sibling(path: Path, purpose: str) -> Path:
             return temporary
 
 
-def open_staged_file(path: Path, dir_fd: int | None):
-    def open_private(name, flags):
-        return os.open(name, flags, 0o600, dir_fd=dir_fd)
+def open_output_file(path: Path, dir_fd: int | None, *, permissions: int, buffering: int = -1):
+    def open_exclusively(name, flags):
+        return os.open(name, flags, permissions, dir_fd=dir_fd)
 
-    return open(path if dir_fd is None else path.name, "xb", opener=open_private)
+    return open(path if dir_fd is None else path.name, "xb", buffering=buffering, opener=open_exclusively)
+
+
+def open_staged_file(path: Path, dir_fd: int | None):
+    return open_output_file(path, dir_fd, permissions=0o600)
 
 
 def probe_locked_destination(path: Path, *, staged: bool, dir_fd: int | None) -> None:
+    verify_output_directory(path, dir_fd)
     try:
         path.lstat()
     except FileNotFoundError:
@@ -108,12 +126,14 @@ def probe_locked_destination(path: Path, *, staged: bool, dir_fd: int | None) ->
     finally:
         if created:
             cleanup_output(probe_file, "Output preflight finished", dir_fd=dir_fd)
+    verify_output_directory(path, dir_fd)
 
 
 @contextmanager
 def reserve_new_output(path: Path):
     """Verify a new destination and keep its directory locked through publication."""
-    with locked_outputs(path), open_output_directory(path) as dir_fd:
+    with locked_outputs(path) as directories:
+        dir_fd = directories[path.parent]
         probe_locked_destination(path, staged=True, dir_fd=dir_fd)
         yield partial(write_locked_output, path, dir_fd=dir_fd)
 
@@ -129,7 +149,9 @@ def publish_new_output(staged: Path, path: Path, *, dir_fd: int | None = None) -
 
 
 def write_new_output(path: Path, data: bytes) -> None:
-    with locked_outputs(path), open_output_directory(path) as dir_fd:
+    with locked_outputs(path) as directories:
+        dir_fd = directories[path.parent]
+        verify_output_directory(path, dir_fd)
         write_locked_output(path, data, dir_fd=dir_fd)
 
 
@@ -140,12 +162,15 @@ def print_diagnostic(message: str, *, file=None) -> None:
     if file is None:
         return
     try:
-        if os.name != "nt" and (file is sys.__stdout__ or file is sys.__stderr__):
-            # Keep failed writes out of Python's standard-stream shutdown flush.
-            data = (message + "\n").encode(file.encoding or "utf-8", errors="backslashreplace")
-            os.write(file.fileno(), data)
-        else:
-            print(message, file=file, flush=True)
+        if file is sys.__stdout__ or file is sys.__stderr__:
+            buffer = getattr(file, "buffer", None)
+            if buffer is not None:
+                # Use the native unbuffered stream, including Windows console I/O.
+                raw = getattr(buffer, "raw", buffer)
+                data = (message + "\n").encode(file.encoding or "utf-8", errors="backslashreplace")
+                raw.write(data)
+                return
+        print(message, file=file, flush=True)
     except (OSError, ValueError):
         pass
 
@@ -172,15 +197,17 @@ def cleanup_output(path: Path, status: str, *, directory: bool = False,
 def write_locked_output(path: Path, data: bytes, *, dir_fd: int | None = None) -> None:
     temporary = temporary_sibling(path, "stage")
     created = False
-    published = False
+    status = f"Publication failed for {path}"
     try:
         with open_staged_file(temporary, dir_fd) as stream:
             created = True
             if stream.write(data) != len(data):
                 raise OSError(f"Incomplete local write: {path}")
+            expected = os.fstat(stream.fileno()) if dir_fd is not None else temporary.lstat()
         publish_new_output(temporary, path, dir_fd=dir_fd)
-        published = True
+        status = f"File published in the opened directory for {path}"
+        verify_published_output(path, expected)
+        status = f"Published {path}"
     finally:
         if created:
-            status = f"Published {path}" if published else f"Publication failed for {path}"
             cleanup_output(temporary, status, dir_fd=dir_fd)
