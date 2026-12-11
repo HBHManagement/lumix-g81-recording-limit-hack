@@ -51,6 +51,33 @@ class NewOutputTests(unittest.TestCase):
                 new_outputs.probe_new_destination(Path(directory) / too_long)
             self.assertEqual(exc.exception.errno, errno.ENAMETOOLONG)
 
+    @unittest.skipIf(os.name == "nt", "uses the POSIX path length limit")
+    def test_preflight_keeps_trial_names_short_on_near_limit_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            limit = os.pathconf(parent, "PC_PATH_MAX")
+            while limit - len(os.fsencode(parent)) > 130:
+                parent = parent / ("p" * 100)
+                parent.mkdir()
+            name_length = limit - len(os.fsencode(parent)) - 10
+            path = parent / ("f" * name_length)
+            for staged in (False, True):
+                with self.subTest(staged=staged):
+                    new_outputs.probe_new_destination(path, staged=staged)
+                    self.assertEqual(list(parent.iterdir()), [])
+            path.write_bytes(b"complete")
+            self.assertEqual(path.read_bytes(), b"complete")
+
+    def test_reservation_survives_preflight_until_the_output_is_published(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "result.txt"
+            with new_outputs.reserve_new_output(path) as publish:
+                self.assertFalse(path.exists())
+                with self.assertRaisesRegex(OSError, "Could not lock output directory"):
+                    new_outputs.write_new_output(path, b"competing result")
+                publish(b"ours")
+            self.assertEqual(path.read_bytes(), b"ours")
+
     @unittest.skipIf(os.name == "nt", "exclusive rename consumes the temporary name on Windows")
     def test_cleanup_warning_leaves_successful_publication_intact(self):
         with tempfile.TemporaryDirectory() as directory:
