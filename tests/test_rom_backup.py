@@ -15,7 +15,7 @@ class RomBackupTests(unittest.TestCase):
         self.source = directory / "fixture.txt"
         self.output = directory / "converted.bin"
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.errors = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
     def invoke(self, contents):
         self.source.write_text(contents)
@@ -36,3 +36,8 @@ class RomBackupTests(unittest.TestCase):
         self.output.write_bytes(b"existing")
         self.assertEqual(self.invoke("H000 AA\n"), 1)
         self.assertEqual(self.output.read_bytes(), b"existing")
+
+    def test_headerless_export_warns_that_completeness_is_unknown(self):
+        self.assertEqual(self.invoke("H000 AA\n"), 0)
+        self.assertEqual(self.output.read_bytes(), bytes.fromhex("AA"))
+        self.assertIn("Completeness is unknown", self.errors.getvalue())

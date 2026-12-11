@@ -269,7 +269,10 @@ def rom_txt_to_bin(path):
 
     if not expected_index:
         raise ValueError("no ROM BACKUP records found")
-    if declared_size is not None and len(output) != declared_size:
+    if declared_size is None:
+        print("WARNING: ROM BACKUP has no declared DATA SIZE. Completeness is unknown.",
+              file=sys.stderr)
+    elif len(output) != declared_size:
         raise ValueError("ROM BACKUP data does not match the declared size")
     return bytes(output)
 
