@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 from secrets import token_hex
 import sys
-from tempfile import NamedTemporaryFile
 
 LOCK_NAME = ".g81-output.lock"
 
@@ -59,11 +58,37 @@ def locked_outputs(*paths: Path):
 
 def probe_new_destination(path: Path, *, staged: bool = True) -> None:
     """Check the requested path and try its publication method in the same directory."""
-    with locked_outputs(path):
-        probe_locked_destination(path, staged=staged)
+    with locked_outputs(path), open_output_directory(path) as dir_fd:
+        probe_locked_destination(path, staged=staged, dir_fd=dir_fd)
 
 
-def probe_locked_destination(path: Path, *, staged: bool) -> None:
+@contextmanager
+def open_output_directory(path: Path):
+    if os.name == "nt":
+        yield None
+        return
+    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def temporary_sibling(path: Path, purpose: str) -> Path:
+    while True:
+        temporary = path.with_name(f".g81-output-{purpose}-{token_hex(8)}.tmp")
+        if temporary.name.casefold() != path.name.casefold():
+            return temporary
+
+
+def open_staged_file(path: Path, dir_fd: int | None):
+    def open_private(name, flags):
+        return os.open(name, flags, 0o600, dir_fd=dir_fd)
+
+    return open(path if dir_fd is None else path.name, "xb", opener=open_private)
+
+
+def probe_locked_destination(path: Path, *, staged: bool, dir_fd: int | None) -> None:
     try:
         path.lstat()
     except FileNotFoundError:
@@ -71,83 +96,91 @@ def probe_locked_destination(path: Path, *, staged: bool) -> None:
     else:
         raise FileExistsError(f"Output destination already exists: {path}")
 
-    if not staged and os.name != "nt":
-        # A long parent path may only leave room for the actual short filename.
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            name = f".g81-output-{token_hex(4)}.tmp"
-            descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
-                                 dir_fd=directory)
-            try:
-                os.close(descriptor)
-            finally:
-                os.unlink(name, dir_fd=directory)
-        finally:
-            os.close(directory)
-        return
-
-    with NamedTemporaryFile(dir=path.parent, prefix=".g81-output-", suffix=".tmp",
-                            delete=not staged) as stream:
-        if not staged:
-            return
-        probe_file = Path(stream.name)
-
+    probe_file = temporary_sibling(path, "probe")
+    created = False
     try:
-        candidate = path.parent / f".g81-output-{token_hex(4)}.tmp"
-        publish_new_output(probe_file, candidate)
-        cleanup_output(candidate, "Output preflight succeeded")
+        with open_staged_file(probe_file, dir_fd):
+            created = True
+        if staged:
+            candidate = temporary_sibling(path, "check")
+            publish_new_output(probe_file, candidate, dir_fd=dir_fd)
+            cleanup_output(candidate, "Output preflight succeeded", dir_fd=dir_fd)
     finally:
-        cleanup_output(probe_file, "Output preflight finished")
+        if created:
+            cleanup_output(probe_file, "Output preflight finished", dir_fd=dir_fd)
 
 
 @contextmanager
 def reserve_new_output(path: Path):
     """Verify a new destination and keep its directory locked through publication."""
-    with locked_outputs(path):
-        probe_locked_destination(path, staged=True)
-        yield partial(write_locked_output, path)
+    with locked_outputs(path), open_output_directory(path) as dir_fd:
+        probe_locked_destination(path, staged=True, dir_fd=dir_fd)
+        yield partial(write_locked_output, path, dir_fd=dir_fd)
 
 
-def publish_new_output(staged: Path, path: Path) -> None:
+def publish_new_output(staged: Path, path: Path, *, dir_fd: int | None = None) -> None:
     """Make a complete staged file visible without replacing an existing path."""
     if os.name == "nt":
         os.rename(staged, path)
-    else:
+    elif dir_fd is None:
         os.link(staged, path)
+    else:
+        os.link(staged.name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
 
 
 def write_new_output(path: Path, data: bytes) -> None:
-    with locked_outputs(path):
-        write_locked_output(path, data)
+    with locked_outputs(path), open_output_directory(path) as dir_fd:
+        write_locked_output(path, data, dir_fd=dir_fd)
 
 
-def cleanup_output(path: Path, status: str, *, directory: bool = False) -> bool:
+def print_diagnostic(message: str, *, file=None) -> None:
+    """Report progress or cleanup without letting a closed stream change the result."""
+    if file is None:
+        file = sys.stdout
+    if file is None:
+        return
+    try:
+        if os.name != "nt" and (file is sys.__stdout__ or file is sys.__stderr__):
+            # Keep failed writes out of Python's standard-stream shutdown flush.
+            data = (message + "\n").encode(file.encoding or "utf-8", errors="backslashreplace")
+            os.write(file.fileno(), data)
+        else:
+            print(message, file=file, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def cleanup_output(path: Path, status: str, *, directory: bool = False,
+                   dir_fd: int | None = None) -> bool:
     try:
         if directory:
             path.rmdir()
+        elif dir_fd is not None:
+            os.unlink(path.name, dir_fd=dir_fd)
         else:
             path.unlink()
     except FileNotFoundError:
         pass
     except OSError as exc:
         kind = "directory" if directory else "file"
-        print(f"Warning: {status}. Temporary {kind} remains at {path}: {exc}", file=sys.stderr)
+        print_diagnostic(f"Warning: {status}. Temporary {kind} remains at {path}: {exc}",
+                         file=sys.stderr)
         return False
     return True
 
 
-def write_locked_output(path: Path, data: bytes) -> None:
-    temporary = None
+def write_locked_output(path: Path, data: bytes, *, dir_fd: int | None = None) -> None:
+    temporary = temporary_sibling(path, "stage")
+    created = False
     published = False
     try:
-        with NamedTemporaryFile(dir=path.parent, prefix=".g81-output-", suffix=".tmp",
-                                delete=False) as stream:
-            temporary = Path(stream.name)
+        with open_staged_file(temporary, dir_fd) as stream:
+            created = True
             if stream.write(data) != len(data):
                 raise OSError(f"Incomplete local write: {path}")
-        publish_new_output(temporary, path)
+        publish_new_output(temporary, path, dir_fd=dir_fd)
         published = True
     finally:
-        if temporary is not None:
+        if created:
             status = f"Published {path}" if published else f"Publication failed for {path}"
-            cleanup_output(temporary, status)
+            cleanup_output(temporary, status, dir_fd=dir_fd)

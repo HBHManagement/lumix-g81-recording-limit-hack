@@ -68,6 +68,14 @@ class NewOutputTests(unittest.TestCase):
             path.write_bytes(b"complete")
             self.assertEqual(path.read_bytes(), b"complete")
 
+            parent /= "q" * (limit - len(os.fsencode(parent)) - 16)
+            parent.mkdir()
+            short_name = parent / "x.json"
+            with new_outputs.reserve_new_output(short_name) as publish:
+                publish(b"complete")
+            self.assertEqual(short_name.read_bytes(), b"complete")
+            self.assertEqual(list(parent.iterdir()), [short_name])
+
     def test_reservation_survives_preflight_until_the_output_is_published(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "result.txt"
@@ -82,7 +90,7 @@ class NewOutputTests(unittest.TestCase):
     def test_cleanup_warning_leaves_successful_publication_intact(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "result.txt"
-            with patch.object(Path, "unlink", side_effect=PermissionError("test cleanup error")), \
+            with patch.object(os, "unlink", side_effect=PermissionError("test cleanup error")), \
                  contextlib.redirect_stderr(io.StringIO()) as stderr:
                 new_outputs.write_new_output(path, b"complete")
             leftover, = path.parent.glob(".g81-output-*.tmp")
@@ -90,14 +98,24 @@ class NewOutputTests(unittest.TestCase):
             self.assertTrue(leftover.samefile(path))
             self.assertIn(f"Published {path}. Temporary file remains at {leftover}", stderr.getvalue())
 
+    @unittest.skipIf(os.name == "nt", "exclusive rename consumes the temporary name on Windows")
+    def test_cleanup_warning_can_fail_without_changing_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "result.txt"
+            with patch.object(os, "unlink", side_effect=PermissionError("test cleanup error")), \
+                 contextlib.redirect_stderr(io.StringIO()) as stderr, \
+                 patch.object(stderr, "write", side_effect=BrokenPipeError("test diagnostic failure")):
+                new_outputs.write_new_output(path, b"complete")
+            self.assertEqual(path.read_bytes(), b"complete")
+
     def test_existing_destination_at_publication_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "result.txt"
             publish = new_outputs.publish_new_output
 
-            def competing_file(staged, destination):
+            def competing_file(staged, destination, **kwargs):
                 destination.write_bytes(b"competing result")
-                publish(staged, destination)
+                publish(staged, destination, **kwargs)
 
             with patch.object(new_outputs, "publish_new_output", side_effect=competing_file):
                 with self.assertRaises(FileExistsError):
