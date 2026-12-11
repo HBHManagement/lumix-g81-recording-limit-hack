@@ -1,15 +1,24 @@
-# Never commit firmware, dumps, snapshots, guard logs, or keys
+# Local firmware, camera dumps, snapshots and credentials
 .DS_Store
-*.bin
-*.zip
-*.upd
-*.fw
-dumps/
-firmware/
-*.hex
-G81_FW_KEY
-.env
-GUARD-*.jsonl
-g81-*.json
+*.[bB][iI][nN]
+*.[zZ][iI][pP]
+*.[uU][pP][dD]
+*.[fF][wW]
+*.[hH][eE][xX]
+*.[iI][mM][gG]
+*.[rR][aA][wW]
+*.[dD][uU][mM][pP]
+[dD][uU][mM][pP][sS]/
+[fF][iI][rR][mM][wW][aA][rR][eE]/
+[gG]81_[fF][wW]_[kK][eE][yY]
+.[eE][nN][vV]
+.[eE][nN][vV].*
+!.env.example
+!.env.sample
+!.env.template
+[gG][uU][aA][rR][dD]-*.[jJ][sS][oO][nN][lL]
+[gG]81-*.[jJ][sS][oO][nN]
+
+# Python bytecode
 __pycache__/
 *.pyc
