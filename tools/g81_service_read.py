@@ -33,6 +33,11 @@ from itertools import chain
 from pathlib import Path
 from threading import TIMEOUT_MAX
 
+if __package__:
+    from .new_outputs import probe_new_destination, write_new_output
+else:
+    from new_outputs import probe_new_destination, write_new_output
+
 PANASONIC_VID = 0x04DA
 SERVICE_PID = 0x2370
 SERVICE_BULK_OUT = 0x01
@@ -243,30 +248,29 @@ def requested_halfwords(args):
         validate_halfword_address(address)
 
     if args.section is None:
-        if args.count:
-            raise ValueError("--count requires --section.")
+        if args.count is not None or args.step is not None:
+            raise ValueError("--count and --step require --section.")
         return addresses, range(0)
-    if args.count < 1 or args.step < 2 or args.step % 2:
+    step = 2 if args.step is None else args.step
+    if args.count is None or args.count < 1 or step < 2 or step % 2:
         raise ValueError("--section requires a positive count and positive even step.")
     validate_halfword_address(args.section)
-    end = args.section + (args.count - 1) * args.step
+    end = args.section + (args.count - 1) * step
     validate_halfword_address(end)
-    return addresses, range(args.section, end + 1, args.step)
+    return addresses, range(args.section, end + 1, step)
 
 
 
 def validate_new_destination(path: Path, label: str) -> None:
-    if path.exists() or path.is_symlink():
-        raise ValueError(f"{label} destination already exists: {path}")
-    if not path.parent.is_dir():
-        raise ValueError(f"{label} destination parent is not an existing directory: {path.parent}")
+    try:
+        probe_new_destination(path)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{label} destination is unavailable: {exc}") from exc
 
 
 def write_read_report(path: Path, values: dict, errors: dict) -> None:
-    # Keep earlier observations and address lists intact on a repeated command.
-    with path.open("x", encoding="utf-8") as handle:
-        json.dump({"values": values, "errors": errors}, handle, indent=2)
-        handle.write("\n")
+    report = json.dumps({"values": values, "errors": errors}, indent=2) + "\n"
+    write_new_output(path, report.encode("utf-8"))
     print(f"Written: {path} ({len(values)} values, {len(errors)} errors)")
 
 
@@ -280,8 +284,8 @@ def main() -> int:
     ap.add_argument("--read-list", type=Path, help="file with addresses, one per line")
     ap.add_argument("--section", type=lambda s: int(s, 0),
                     help="base address for a range")
-    ap.add_argument("--count", type=int, default=0, help="number of halfwords in the range")
-    ap.add_argument("--step", type=int, default=2, help="step size in the range (default 2)")
+    ap.add_argument("--count", type=int, help="number of halfwords in the range")
+    ap.add_argument("--step", type=int, help="step size in the range (default 2)")
     ap.add_argument("--out", type=Path, help="save halfword results to a new JSON file")
     ap.add_argument("--tolerant", action="store_true",
                     help="when mapping: log errors and continue "
@@ -300,6 +304,8 @@ def main() -> int:
     try:
         addrs, section = requested_halfwords(args)
         has_halfwords = bool(addrs or section)
+        if args.tolerant and not has_halfwords:
+            raise ValueError("--tolerant requires requested halfword reads.")
         modes = (has_halfwords, args.block_check is not None, args.dump is not None)
         if sum(modes) > 1:
             raise ValueError("Choose one halfword, block-check or dump operation.")
@@ -389,7 +395,7 @@ def main() -> int:
     if args.out:
         try:
             write_read_report(args.out, values, errors)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             print(f"Could not save read report: {exc}", file=sys.stderr)
             return 1
     return 1 if errors else 0

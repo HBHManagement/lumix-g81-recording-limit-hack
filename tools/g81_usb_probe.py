@@ -2,9 +2,10 @@
 """
 g81_usb_probe.py — step 0 for the runtime path on the Lumix DMC-G81.
 
-STRICTLY READ-ONLY. This script opens the camera only to read the USB
-descriptors. It sends NO service command, writes nothing, changes
-nothing on the camera. Without the --descriptors flag nothing happens at all.
+By default this script checks the macOS inventory. With --descriptors it
+inspects the active USB configuration through PyUSB on supported platforms.
+The probe leaves the configuration unchanged. The separate read transport
+may activate a configuration before selecting the service interface.
 
 Purpose: check whether the G81 shows the vendor service interface
 while running (vendor ID 0x04DA, product ID 0x2370, interface class ff/a0/b0,
@@ -24,7 +25,10 @@ import plistlib
 import subprocess
 import sys
 
-from g81_service_read import PANASONIC_VID, SERVICE_PID, find_service_device, service_interface
+if __package__:
+    from .g81_service_read import PANASONIC_VID, SERVICE_PID, find_service_device, service_interface
+else:
+    from g81_service_read import PANASONIC_VID, SERVICE_PID, find_service_device, service_interface
 EXPECTED_PID = {0x2370: "vendor service interface (target ID)",
                 0x2372: "PC mode",
                 0x2374: "PictBridge/Print"}
@@ -133,7 +137,7 @@ def main(argv=None) -> int:
         description="Inspect Panasonic USB service availability.", allow_abbrev=False
     )
     parser.add_argument("--descriptors", action="store_true",
-                        help="check the active service interface with PyUSB")
+                        help="inspect the currently active interface with PyUSB without configuring it")
     args = parser.parse_args(argv)
     if args.descriptors:
         return check_active_descriptors()

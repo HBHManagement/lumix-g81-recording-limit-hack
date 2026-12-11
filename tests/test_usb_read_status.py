@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import ModuleType, SimpleNamespace
@@ -11,12 +12,15 @@ from unittest.mock import MagicMock, Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import g81_service_read as reader
 import g81_usb_probe as probe
+import new_outputs
 
 
 class UsbReadTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.enterContext(patch.object(probe, "via_ioreg", return_value=[]))
+        self.enterContext(patch.object(probe, "via_system_profiler", return_value=[]))
 
     def invoke(self, transport, *args):
         with patch.object(reader.Transport, "open", return_value=transport), patch.object(
@@ -30,6 +34,12 @@ class UsbReadTests(unittest.TestCase):
             probe, "via_system_profiler", return_value=[entry]
         ):
             self.assertEqual(probe.main([]), 1)
+
+    def test_probe_can_be_imported_from_the_repository_root(self):
+        result = subprocess.run([sys.executable, "-B", "-c", "import tools.g81_usb_probe"],
+                                cwd=Path(__file__).resolve().parents[1],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def fake_usb(self, devices):
         backend = ModuleType("libusb_package")
@@ -80,6 +90,10 @@ class UsbReadTests(unittest.TestCase):
 
     def test_invalid_cli_read_requests_fail_before_usb_connection(self):
         requests = (
+            ("--count", "0"),
+            ("--step", "-2"),
+            ("--tolerant",),
+            ("--read", "4", "--step", "2"),
             ("--section", "4", "--count", "0"),
             ("--section", "4", "--count", "2", "--step", "-2"),
             ("--read", "3"),
@@ -134,6 +148,35 @@ class UsbReadTests(unittest.TestCase):
                     reader.main()
             self.assertEqual(exc.exception.code, 2)
             connect.assert_not_called()
+
+    def test_unwritable_report_parent_fails_before_usb_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            with patch.object(new_outputs, "open_staged_file", side_effect=PermissionError("test")), \
+                 patch.object(reader.Transport, "open") as connect, \
+                 patch.object(sys, "argv", ["read", "--read", "4", "--out", str(output)]):
+                with self.assertRaises(SystemExit) as exc:
+                    reader.main()
+            self.assertEqual(exc.exception.code, 2)
+            connect.assert_not_called()
+
+    def test_report_publication_error_allows_retry(self):
+        transport = Mock()
+        transport.read_half.return_value = 18
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            publish = new_outputs.publish_new_output
+
+            def fail_final_publication(staged, destination, **kwargs):
+                if destination == output:
+                    raise OSError("test")
+                publish(staged, destination, **kwargs)
+
+            with patch.object(new_outputs, "publish_new_output", side_effect=fail_final_publication):
+                self.assertEqual(self.invoke(transport, "--read", "4", "--out", str(output)), 1)
+            self.assertFalse(output.exists())
+            self.assertEqual(self.invoke(transport, "--read", "4", "--out", str(output)), 0)
+            self.assertEqual(json.loads(output.read_text())["values"], {"0x00000004": 18})
 
     def test_probe_rejects_misspelled_descriptor_option(self):
         with patch.object(probe, "via_ioreg") as inventory, self.assertRaises(SystemExit) as exc:
