@@ -1,0 +1,15 @@
+# Never commit firmware, dumps, snapshots, guard logs, or keys
+.DS_Store
+*.bin
+*.zip
+*.upd
+*.fw
+dumps/
+firmware/
+*.hex
+G81_FW_KEY
+.env
+GUARD-*.jsonl
+g81-*.json
+__pycache__/
+*.pyc
