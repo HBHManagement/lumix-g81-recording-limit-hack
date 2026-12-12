@@ -76,7 +76,12 @@ def via_system_profiler() -> list[dict]:
         try:
             data = plistlib.loads(raw.encode())
         except Exception:  # noqa: BLE001
-            return []
+            data = None
+    items = data.get("SPUSBDataType") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        print("Could not read the system_profiler USB inventory. Expected an SPUSBDataType list.",
+              file=sys.stderr)
+        return []
     found: list[dict] = []
 
     def walk(node: dict) -> None:
@@ -86,10 +91,12 @@ def via_system_profiler() -> list[dict]:
         if vid and pid:
             found.append({"name": node.get("_name"), "vid": vid, "pid": pid,
                           "serial": node.get("serial_num")})
-        for child in node.get("_items", []) or []:
-            walk(child)
+        children = node.get("_items")
+        if isinstance(children, list):
+            for child in children:
+                walk(child)
 
-    for item in data.get("SPUSBDataType", []):
+    for item in items:
         walk(item)
     return found
 

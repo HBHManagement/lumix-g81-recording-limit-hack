@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import signal
 import subprocess
 import sys
@@ -17,6 +18,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import g81_service_read as reader
 import g81_usb_probe as probe
 import new_outputs
+
+
+class UsbInventoryTests(unittest.TestCase):
+    def test_probe_reports_malformed_profiler_inventory_without_a_traceback(self):
+        for raw in ('[]', '{"SPUSBDataType": null}', '{"SPUSBDataType": {}}', 'not an inventory'):
+            with self.subTest(raw=raw), patch.object(probe, "via_ioreg", return_value=[]), \
+                 patch.object(probe, "run", return_value=raw), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(probe.main([]), 1)
+            self.assertIn("Could not read the system_profiler USB inventory", stderr.getvalue())
+
+    def test_profiler_accepts_empty_and_nested_inventories_in_json_and_plist(self):
+        device = {"_name": "fixture", "vendor_id": "0x04da", "product_id": "0x2370", "_items": 42}
+        for inventory, names in (({"SPUSBDataType": []}, []),
+                                 ({"SPUSBDataType": [False, {"_items": [device]}]}, ["fixture"])):
+            for raw in (json.dumps(inventory), plistlib.dumps(inventory).decode()):
+                with self.subTest(raw=raw), patch.object(probe, "run", return_value=raw), \
+                     contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    self.assertEqual([entry["name"] for entry in probe.via_system_profiler()], names)
+                self.assertEqual(stderr.getvalue(), "")
 
 
 class UsbReadTests(unittest.TestCase):
