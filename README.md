@@ -126,7 +126,9 @@ flowchart LR
 | `time_constants.py` | Offline time-constant pattern scan (read-only) | ✅ Included |
 | `xref_region.py` / `xref_region2.py` | Offline cross-reference analysis (read-only) | ✅ Included |
 
-All included tools use the Python 3 standard library only (USB tools additionally require `pyusb` + `libusb-package`; dump analysis scripts use `numpy` / `capstone`).
+The USB tools require PyUSB and libusb-package. The dump scan scripts accept
+a binary dump as a positional argument. Install NumPy for `time_constants.py`
+and both `xref_region` scripts, and Capstone for the two `xref_region` scripts.
 
 ---
 
