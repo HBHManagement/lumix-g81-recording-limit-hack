@@ -34,13 +34,16 @@ def stat_directory_entry(path: Path, dir_fd: int | None) -> os.stat_result:
     return os.stat(path if dir_fd is None else path.name, dir_fd=dir_fd, follow_symlinks=False)
 
 
-def remove_owned_directory(path: Path, identity: os.stat_result, dir_fd: int | None) -> None:
+def remove_owned_directory(path: Path, identity: os.stat_result, dir_fd: int | None, *,
+                           keep_nonempty: bool = False) -> None:
     try:
         if os.path.samestat(stat_directory_entry(path, dir_fd), identity):
             os.rmdir(path if dir_fd is None else path.name, dir_fd=dir_fd)
     except FileNotFoundError:
         pass
     except OSError as exc:
+        if keep_nonempty and exc.errno in {errno.ENOTEMPTY, errno.EEXIST}:
+            return
         print_diagnostic(f"Temporary output directory remains at {path.absolute()}: {exc}", file=sys.stderr)
 
 
@@ -91,7 +94,7 @@ def private_macos_acl(fd: int):
 
 
 @contextmanager
-def private_output_workspace(path: Path, parent_fd: int | None, *, purpose: str):
+def private_output_workspace(path: Path, parent_fd: int | None, *, purpose: str, keep_nonempty: bool = False):
     workspace = temporary_sibling(path, purpose)
     try:
         os.mkdir(workspace if parent_fd is None else workspace.name, 0o700, dir_fd=parent_fd)
@@ -125,4 +128,4 @@ def private_output_workspace(path: Path, parent_fd: int | None, *, purpose: str)
             print_diagnostic(f"The output workspace could not be verified and was left at {workspace.absolute()}.",
                              file=sys.stderr)
         else:
-            remove_owned_directory(workspace, identity, parent_fd)
+            remove_owned_directory(workspace, identity, parent_fd, keep_nonempty=keep_nonempty)

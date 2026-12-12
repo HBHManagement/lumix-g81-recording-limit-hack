@@ -6,7 +6,7 @@ keeps a reusable lock file. The advisory lock only coordinates callers that
 use it. Publication does not provide power-loss durability.
 """
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from functools import partial
 import os
 from pathlib import Path
@@ -159,6 +159,26 @@ def write_new_output(path: Path, data: bytes) -> None:
         dir_fd = directories[path.parent]
         verify_output_directory(path, dir_fd)
         write_locked_output(path, data, dir_fd=dir_fd)
+
+
+def write_binary_stdout(data: bytes, *, discard_on_error: bool = False) -> None:
+    """Write all bytes and flush, or report a stream failure to the caller."""
+    stdout = sys.stdout
+    stream = stdout.buffer
+    remaining = memoryview(data)
+    try:
+        while remaining:
+            written = stream.write(remaining)
+            if not written:
+                raise OSError("Binary stdout write made no progress.")
+            remaining = remaining[written:]
+        stream.flush()
+    except OSError:
+        if discard_on_error and stdout is sys.__stdout__:
+            # Keep the interpreter's shutdown flush from hitting the failed sink again.
+            with suppress(OSError), open(os.devnull, "wb") as sink:
+                os.dup2(sink.fileno(), stdout.fileno())
+        raise
 
 
 def print_diagnostic(message: str, *, file=None) -> None:
