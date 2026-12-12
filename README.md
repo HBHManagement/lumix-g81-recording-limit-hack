@@ -27,8 +27,12 @@ continuous recording past 30 minutes:
 
 ### Video Demo (Firmware Screen & `R41m27s` Recording Timer)
 
-<!-- VIDEO-PLATZHALTER: Beweisvideo hier per Drag & Drop in den GitHub-Datei-Editor ziehen.
-     GitHub ersetzt diese Zeile dann durch eine freistehende user-attachments-URL. -->
+https://github.com/HBHManagement/lumix-g81-recording-limit-hack/releases/download/v1.0-cfw-proof/g81-proof.mp4
+
+<video
+  src="https://github.com/HBHManagement/lumix-g81-recording-limit-hack/releases/download/v1.0-cfw-proof/g81-proof.mp4"
+  controls muted playsinline width="360">
+</video>
 
 ---
 
