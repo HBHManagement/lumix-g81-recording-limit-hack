@@ -34,16 +34,27 @@ EXPECTED_PID = {0x2370: "vendor service interface (target ID)",
                 0x2374: "PictBridge/Print"}
 
 
-def run(cmd: list[str]) -> str:
+def run(cmd: list[str]) -> str | None:
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
-    except Exception as exc:  # noqa: BLE001
-        return f"<Error: {exc}>"
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+        print(f"Could not read the {cmd[0]} USB inventory: {exc}", file=sys.stderr)
+        return None
+    if result.returncode != 0:
+        detail = result.stderr.strip()
+        reason = f"exit status {result.returncode}"
+        if detail:
+            reason += f": {detail}"
+        print(f"Could not read the {cmd[0]} USB inventory: {reason}", file=sys.stderr)
+        return None
+    return result.stdout
 
 
 def via_ioreg() -> list[dict]:
     """List USB devices via ioreg — needs no privileges, no libusb."""
     raw = run(["ioreg", "-p", "IOUSB", "-l", "-w", "0"])
+    if raw is None:
+        return []
     devices: list[dict] = []
     cur: dict | None = None
     for line in raw.splitlines():
@@ -71,6 +82,8 @@ def via_ioreg() -> list[dict]:
 
 def via_system_profiler() -> list[dict]:
     raw = run(["system_profiler", "-json", "SPUSBDataType"])
+    if raw is None:
+        return []
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:

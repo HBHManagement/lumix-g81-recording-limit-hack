@@ -21,6 +21,33 @@ import new_outputs
 
 
 class UsbInventoryTests(unittest.TestCase):
+    def test_probe_discards_stdout_from_failed_inventory_commands(self):
+        ioreg = ('+-o Failed ioreg camera <class IOUSBHostDevice>\n'
+                 '  "idVendor" = 1242\n  "idProduct" = 9072\n')
+        for ioreg_status, profiler_status in ((1, 0), (1, 2), (0, 2)):
+            with self.subTest(ioreg_status=ioreg_status, profiler_status=profiler_status):
+                profiler_name = "Working profiler camera" if profiler_status == 0 else "Failed profiler camera"
+                profiler = json.dumps({"SPUSBDataType": [
+                    {"_name": profiler_name, "vendor_id": "0x04da", "product_id": "0x2370"}
+                ]})
+                responses = [
+                    subprocess.CompletedProcess("ioreg", ioreg_status, ioreg if ioreg_status else "", "ioreg failure"),
+                    subprocess.CompletedProcess("system_profiler", profiler_status, profiler, "profiler failure"),
+                ]
+                with patch.object(probe.subprocess, "run", side_effect=responses) as run, \
+                     contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    self.assertEqual(probe.main([]), int(profiler_status != 0))
+                self.assertEqual([call.args[0][0] for call in run.call_args_list], ["ioreg", "system_profiler"])
+                self.assertNotIn("Failed ioreg camera", stdout.getvalue())
+                self.assertNotIn("Failed profiler camera", stdout.getvalue())
+                if ioreg_status:
+                    self.assertIn("ioreg USB inventory: exit status 1: ioreg failure", stderr.getvalue())
+                if profiler_status:
+                    self.assertIn("system_profiler USB inventory: exit status 2: profiler failure", stderr.getvalue())
+                    self.assertIn("found 0", stderr.getvalue())
+                else:
+                    self.assertIn("Working profiler camera", stdout.getvalue())
+
     def test_ioreg_preserves_names_and_rejects_two_service_devices_with_tree_prefixes(self):
         for prefix in ("    ", "  | ", "  | |   "):
             raw = (
