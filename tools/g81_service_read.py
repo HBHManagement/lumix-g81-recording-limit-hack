@@ -31,8 +31,9 @@ opening USB and saves completed reads on Ctrl+C with exit status 130.
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import json
+import os
 import sys
 import time
 from itertools import chain
@@ -40,9 +41,17 @@ from pathlib import Path
 from threading import TIMEOUT_MAX
 
 if __package__:
-    from .new_outputs import print_diagnostic, probe_new_destination, reserve_new_output, write_new_output
+    from .new_outputs import (cleanup_output, locked_outputs, matches_open_output, open_output_file,
+                              print_diagnostic, probe_new_destination, publish_open_output, reserve_new_output,
+                              reserve_output_directory, temporary_sibling, verify_new_destination,
+                              verify_published_output, write_new_output)
+    from .output_workspace import private_output_workspace
 else:
-    from new_outputs import print_diagnostic, probe_new_destination, reserve_new_output, write_new_output
+    from new_outputs import (cleanup_output, locked_outputs, matches_open_output, open_output_file,
+                             print_diagnostic, probe_new_destination, publish_open_output, reserve_new_output,
+                             reserve_output_directory, temporary_sibling, verify_new_destination,
+                             verify_published_output, write_new_output)
+    from output_workspace import private_output_workspace
 
 PANASONIC_VID = 0x04DA
 SERVICE_PID = 0x2370
@@ -129,6 +138,205 @@ def service_interface(configuration):
     if not {SERVICE_BULK_OUT, SERVICE_BULK_IN}.issubset(bulk):
         raise RuntimeError("Expected service bulk endpoints are unavailable.")
     return interface
+
+
+def validate_dump_range(start: int, count: int, pause_ms: int) -> None:
+    if count < 1:
+        raise ValueError("Block count must be positive.")
+    validate_block_read(start, pause_ms)
+    if start + count * BLOCK_BYTES > 0xFFFFFFFF:
+        raise ValueError("Block range must be aligned and fit in the 32-bit address space.")
+
+
+def dump_blocks(transport, start: int, count: int, pause_ms: int, path: Path, *, reservation=None) -> int:
+    written = 0
+    expected = None
+    saved_path = None
+    recovery_path = None
+    try:
+        # Keep each dump's address range separate, including after a partial read.
+        validate_dump_range(start, count, pause_ms)
+        lock = locked_outputs(path) if reservation is None else nullcontext(reservation)
+        with lock as directories, ExitStack() as capture:
+            dir_fd = directories[path.parent]
+            verify_new_destination(path, dir_fd)
+            staged = None
+            source_fd = None
+            if dir_fd is not None:
+                workspace, source_fd, _ = capture.enter_context(
+                    private_output_workspace(path, dir_fd, purpose="capture")
+                )
+                staged = temporary_sibling(workspace / path.name, "dump")
+            with open_output_file(staged or path, source_fd, permissions=0o600, buffering=0) as handle:
+                try:
+                    if staged is None:
+                        expected = path.lstat()
+                        saved_path = path
+                    else:
+                        expected = os.fstat(handle.fileno())
+                        verify_new_destination(path, dir_fd)
+                    for index in range(count):
+                        address = start + index * BLOCK_BYTES
+                        data = transport.read_block(address, pause_ms)
+                        if len(data) != BLOCK_BYTES:
+                            raise RuntimeError(f"Incomplete block at {address:#010x}.")
+                        try:
+                            if handle.write(data) != BLOCK_BYTES:
+                                raise OSError(f"Incomplete local write at block {index}.")
+                            written += 1
+                        except KeyboardInterrupt:
+                            interrupted_path = saved_path or staged or path
+                            confirmed = recover_interrupted_block(handle, index, interrupted_path)
+                            if confirmed is None:
+                                saved_path = interrupted_path
+                            else:
+                                written = confirmed
+                            raise
+                        except OSError:
+                            truncate_dump(handle, index * BLOCK_BYTES, saved_path or staged or path)
+                            raise
+                        if written == 1 and staged is not None:
+                            # The first block survives even if publishing raises after the syscall.
+                            saved_path = staged
+                            try:
+                                moved = publish_open_output(staged, path, dir_fd=dir_fd, src_dir_fd=source_fd,
+                                                            expected=expected)
+                                saved_path = path
+                            except (OSError, KeyboardInterrupt):
+                                published, staged_matches = inspect_failed_dump_publication(
+                                    path, staged, expected, dir_fd, source_fd
+                                )
+                                if published or staged_matches:
+                                    saved_path = path if published else staged
+                                    if not staged_matches:
+                                        staged = None
+                                else:
+                                    recovery_path = temporary_sibling(staged, "dump-recovery")
+                                    staged = None
+                                    written = 0
+                                    saved_path = None
+                                    created, expected, interrupted = recover_first_block(recovery_path, source_fd, data)
+                                    if created:
+                                        saved_path = recovery_path
+                                    if expected is not None and expected.st_size == len(data):
+                                        written = 1
+                                    if interrupted:
+                                        raise KeyboardInterrupt
+                                raise
+                            else:
+                                if moved:
+                                    staged = None
+                            if staged is not None and cleanup_output(staged, f"Dump output for {path}", dir_fd=source_fd):
+                                staged = None
+                        if written % 32 == 1 or written == count:
+                            print_diagnostic(f"  {written}/{count} blocks @ {address:#010x}")
+                finally:
+                    # Preserve a complete staged block if Ctrl+C arrived just before publication.
+                    if written and saved_path is None:
+                        saved_path = staged
+                    if staged is not None and saved_path != staged:
+                        cleanup_dump_stage(staged, expected, source_fd, path)
+            path_error = dump_path_error(path, expected)
+            if path_error:
+                print_diagnostic(f"Dump wrote {written}/{count} blocks. {path_error}", file=sys.stderr)
+                return 1
+            print_diagnostic(f"Written: {path} ({written} blocks, {written * BLOCK_BYTES} bytes)")
+    except (OSError, RuntimeError, ValueError, KeyboardInterrupt) as exc:
+        reason = "interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
+        if isinstance(exc, FileExistsError) and saved_path is None and recovery_path is None:
+            print_diagnostic(f"Dump destination already exists: {path}", file=sys.stderr)
+        elif saved_path is None:
+            print_diagnostic(f"Dump incomplete ({written}/{count} blocks): {reason}", file=sys.stderr)
+        else:
+            if expected is None:
+                location = f"The recovery file at {saved_path} could not be verified. Its size is unknown."
+            else:
+                location = dump_path_error(saved_path, expected) or f"Partial file: {saved_path}"
+                if saved_path == recovery_path and expected.st_size != BLOCK_BYTES:
+                    location += f" ({expected.st_size}/{BLOCK_BYTES} bytes of the first block)"
+            print_diagnostic(f"Dump incomplete ({written}/{count} blocks): {reason}. {location}",
+                             file=sys.stderr)
+        return 130 if isinstance(exc, KeyboardInterrupt) else 1
+    return 0
+
+
+def dump_path_error(path: Path, expected) -> str | None:
+    try:
+        verify_published_output(path, expected)
+    except OSError as exc:
+        return str(exc)
+    return None
+
+
+def inspect_failed_dump_publication(path: Path, staged: Path, expected: os.stat_result,
+                                    dir_fd: int, source_fd: int) -> tuple[bool, bool]:
+    def check(location: Path, descriptor: int) -> bool:
+        try:
+            return matches_open_output(location, expected, descriptor)
+        except OSError as exc:
+            print_diagnostic(f"Could not check {location} after attempting to publish {path}: {exc}",
+                             file=sys.stderr)
+            return dump_path_error(location, expected) is None
+
+    return check(path, dir_fd), check(staged, source_fd)
+
+
+def recover_first_block(recovery: Path, dir_fd: int, data: bytes) -> tuple[bool, os.stat_result | None, bool]:
+    created = False
+    identity = None
+    interrupted = False
+    try:
+        with open_output_file(recovery, dir_fd, permissions=0o600, buffering=0) as handle:
+            created = True
+            try:
+                if handle.write(data) != len(data):
+                    raise OSError("Short recovery write")
+            except (OSError, KeyboardInterrupt) as exc:
+                interrupted = isinstance(exc, KeyboardInterrupt)
+                reason = "interrupted" if interrupted else str(exc)
+                print_diagnostic(f"Could not write the complete first block to {recovery}: {reason}", file=sys.stderr)
+            identity = os.fstat(handle.fileno())
+    except (OSError, KeyboardInterrupt) as exc:
+        interrupted |= isinstance(exc, KeyboardInterrupt)
+        reason = "interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
+        print_diagnostic(f"Could not complete recovery at {recovery}: {reason}", file=sys.stderr)
+    return created, identity, interrupted
+
+
+def cleanup_dump_stage(staged: Path, expected: os.stat_result | None, dir_fd: int, path: Path) -> None:
+    try:
+        if expected is None or matches_open_output(staged, expected, dir_fd):
+            cleanup_output(staged, f"Dump output for {path}", dir_fd=dir_fd)
+    except OSError as exc:
+        print_diagnostic(f"Could not verify the temporary dump at {staged}: {exc}", file=sys.stderr)
+
+
+def recover_interrupted_block(handle, index: int, path: Path) -> int | None:
+    start = index * BLOCK_BYTES
+    end = start + BLOCK_BYTES
+    try:
+        size = os.fstat(handle.fileno()).st_size
+    except (OSError, KeyboardInterrupt) as exc:
+        print_diagnostic(f"Could not verify the last block at {path}: {exc}. The file was preserved.",
+                         file=sys.stderr)
+        return None
+    if size == end:
+        return index + 1
+    if start <= size < end:
+        if size > start:
+            truncate_dump(handle, start, path)
+        return index
+    print_diagnostic(f"Unexpected dump length of {size} bytes at {path}. The file was preserved.",
+                     file=sys.stderr)
+    return None
+
+
+def truncate_dump(handle, boundary: int, path: Path) -> None:
+    try:
+        handle.truncate(boundary)
+    except (OSError, KeyboardInterrupt) as exc:
+        print_diagnostic(f"Could not truncate {path} to {boundary} bytes: {exc}. "
+                         "The dump may contain a partial block.", file=sys.stderr)
 
 
 class Transport:
@@ -340,7 +548,7 @@ def main() -> int:
     ap.add_argument("--blocks", type=int, help="number of 1-KiB blocks in the dump")
     ap.add_argument("--pause-ms", type=int,
                     help=f"pause after each block in ms (default {DEFAULT_PAUSE_MS})")
-    ap.add_argument("--outfile", type=Path, help="target file of the dump (appended to)")
+    ap.add_argument("--outfile", type=Path, help="new output file for the dump")
     args = ap.parse_args()
 
     with ExitStack() as reservations:
@@ -351,6 +559,9 @@ def run(args, ap, reservations: ExitStack) -> int:
     pause_ms = DEFAULT_PAUSE_MS if args.pause_ms is None else args.pause_ms
     publish_report = None
     show = print_diagnostic if args.out or args.dump is not None else print
+    dump_path = None
+    dump_reservation = None
+    dump_count = 1 if args.blocks is None else args.blocks
     try:
         addrs, section = requested_halfwords(args)
         has_halfwords = bool(addrs or section)
@@ -366,15 +577,20 @@ def run(args, ap, reservations: ExitStack) -> int:
         if args.block_check is not None:
             validate_block_read(args.block_check, pause_ms)
         if args.dump is not None:
-            if args.blocks is not None and args.blocks < 1:
-                raise ValueError("Block count must be positive.")
-            validate_block_read(args.dump, pause_ms)
+            validate_dump_range(args.dump, dump_count, pause_ms)
+            dump_path = args.outfile or Path(f"dump-{args.dump:#010x}-{dump_count}blk.bin")
+            dump_reservation = reservations.enter_context(
+                reserve_output_directory(dump_path, staged=False, streamed=True)
+            )
         if args.out:
             if not has_halfwords:
                 raise ValueError("--out requires requested halfword reads.")
             publish_report = reservations.enter_context(reserve_new_output(args.out))
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
+    except KeyboardInterrupt:
+        print_diagnostic("Output preflight interrupted.", file=sys.stderr)
+        return 130
 
     try:
         tr = Transport.open()
@@ -404,26 +620,8 @@ def run(args, ap, reservations: ExitStack) -> int:
             print(f"Block check failed: {exc}", file=sys.stderr)
             return 1
 
-    if args.dump is not None:
-        n = args.blocks or 1
-        outfile = args.outfile or Path(f"dump-{args.dump:#010x}-{n}blk.bin")
-        written = 0
-        with open(outfile, "ab") as fh:
-            for i in range(n):
-                addr = args.dump + i * BLOCK_BYTES
-                try:
-                    data = tr.read_block(addr, pause_ms)
-                except Exception as exc:  # noqa: BLE001
-                    print(f"Block {i} @ {addr:#010x} ERROR: {exc}")
-                    print("Aborting — dump is preserved, resume with "
-                          f"--dump {addr:#010x}")
-                    break
-                fh.write(data)
-                written += 1
-                if i % 32 == 0 or i == n - 1:
-                    print(f"  {i + 1}/{n} ({100 * (i + 1) / n:.1f}%) @ {addr:#010x}")
-        print(f"Written: {outfile} ({written} blocks, {written * BLOCK_BYTES} bytes)")
-        return 0
+    if dump_path is not None:
+        return dump_blocks(tr, args.dump, dump_count, pause_ms, dump_path, reservation=dump_reservation)
 
     try:
         values, errors, interrupted = collect_halfwords(tr, chain(addrs, section), show)

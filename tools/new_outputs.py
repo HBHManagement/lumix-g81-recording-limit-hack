@@ -13,6 +13,11 @@ from pathlib import Path
 from secrets import token_hex
 import sys
 
+if __package__:
+    from .output_rename import rename_no_replace
+else:
+    from output_rename import rename_no_replace
+
 LOCK_NAME = ".g81-output.lock"
 
 
@@ -66,10 +71,10 @@ def probe_new_destination(path: Path, *, staged: bool = True) -> None:
 
 
 @contextmanager
-def reserve_output_directory(path: Path, *, staged: bool):
+def reserve_output_directory(path: Path, *, staged: bool, streamed: bool = False):
     """Keep the directory lock from preflight through the caller's write."""
     with locked_outputs(path) as directories:
-        probe_locked_destination(path, staged=staged, dir_fd=directories[path.parent])
+        probe_locked_destination(path, staged=staged, dir_fd=directories[path.parent], streamed=streamed)
         yield directories
 
 
@@ -113,7 +118,7 @@ def open_staged_file(path: Path, dir_fd: int | None):
     return open_output_file(path, dir_fd, permissions=0o600)
 
 
-def probe_locked_destination(path: Path, *, staged: bool, dir_fd: int | None) -> None:
+def verify_new_destination(path: Path, dir_fd: int | None) -> None:
     verify_output_directory(path, dir_fd)
     try:
         path.lstat()
@@ -122,12 +127,28 @@ def probe_locked_destination(path: Path, *, staged: bool, dir_fd: int | None) ->
     else:
         raise FileExistsError(f"Output destination already exists: {path}")
 
+
+def matches_open_output(path: Path, expected: os.stat_result, dir_fd: int) -> bool:
+    """Check a name relative to the locked directory, propagating lookup errors."""
+    try:
+        current = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return os.path.samestat(current, expected)
+
+
+def probe_locked_destination(path: Path, *, staged: bool, dir_fd: int | None, streamed: bool = False) -> None:
+    verify_new_destination(path, dir_fd)
+    if streamed and dir_fd is not None:
+        probe_streamed_destination(path, dir_fd)
+        verify_output_directory(path, dir_fd)
+        return
     probe_file = temporary_sibling(path, "probe")
     created = False
     try:
         with open_staged_file(probe_file, dir_fd):
             created = True
-        if staged:
+        if staged and not streamed:
             candidate = temporary_sibling(path, "check")
             publish_new_output(probe_file, candidate, dir_fd=dir_fd)
             cleanup_output(candidate, "Output preflight succeeded", dir_fd=dir_fd)
@@ -135,6 +156,33 @@ def probe_locked_destination(path: Path, *, staged: bool, dir_fd: int | None) ->
         if created:
             cleanup_output(probe_file, "Output preflight finished", dir_fd=dir_fd)
     verify_output_directory(path, dir_fd)
+
+
+def probe_streamed_destination(path: Path, dir_fd: int) -> None:
+    if __package__:
+        from .output_workspace import private_output_workspace
+    else:
+        from output_workspace import private_output_workspace
+
+    with private_output_workspace(path, dir_fd, purpose="dump-probe") as (workspace, source_fd, _):
+        probe = temporary_sibling(workspace / path.name, "probe")
+        candidate = temporary_sibling(path, "check")
+        with open_staged_file(probe, source_fd) as stream:
+            try:
+                expected = os.fstat(stream.fileno())
+                try:
+                    publish_open_output(probe, candidate, dir_fd=dir_fd, src_dir_fd=source_fd, expected=expected)
+                except OSError as exc:
+                    raise OSError(f"Could not publish a dump in {path.parent}: {exc}") from exc
+                finally:
+                    try:
+                        if matches_open_output(candidate, expected, dir_fd):
+                            cleanup_output(candidate, "Dump preflight finished", dir_fd=dir_fd)
+                    except OSError as exc:
+                        print_diagnostic(f"Could not confirm cleanup of the dump probe at {candidate}: {exc}",
+                                         file=sys.stderr)
+            finally:
+                cleanup_output(probe, "Dump preflight finished", dir_fd=source_fd)
 
 
 @contextmanager
@@ -152,6 +200,17 @@ def publish_new_output(staged: Path, path: Path, *, dir_fd: int | None = None) -
         os.link(staged, path)
     else:
         os.link(staged.name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+
+
+def publish_open_output(staged: Path, path: Path, *, dir_fd: int, src_dir_fd: int,
+                        expected: os.stat_result) -> bool:
+    """Publish an open POSIX stream and report whether its staged name was moved."""
+    if not matches_open_output(staged, expected, src_dir_fd):
+        raise OSError(f"Staged dump no longer refers to the open file: {staged}")
+    if rename_no_replace(staged, path, src_dir_fd=src_dir_fd, dst_dir_fd=dir_fd):
+        return True
+    os.link(staged.name, path.name, src_dir_fd=src_dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
+    return False
 
 
 def write_new_output(path: Path, data: bytes) -> None:

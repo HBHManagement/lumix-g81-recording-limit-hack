@@ -117,7 +117,13 @@ Expected values on EU G81 V1.60:
 python3 tools/g81_vollsnap.py --out g81-pre-experiment-snapshot.json
 ```
 
-- [ ] Snapshot file created with 0 errors.
+- [ ] The snapshot command returned `0`.
+- [ ] JSON reports `errors: 0` and `interrupted: false`.
+- [ ] The keys in `blocks` match every address in `requested_addresses`.
+
+A partial snapshot keeps completed blocks and records the error or
+interruption. Ctrl+C returns `130`. The output is published without replacing
+an existing file.
 
 ---
 
