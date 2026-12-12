@@ -36,10 +36,10 @@ HOW TO EMBED YOUR PROOF VIDEO DIRECTLY IN THIS README ON GITHUB:
 
 | Path | What | Persistent? | Flash Risk? | Status in This Repo |
 |---|---|---|---|---|
-| **Volatile RAM unlock** | Set `0x01f74dac: 0 → 1` via USB service mode | No (reverts on power-off) | **None** (zero flash) | ✅ Documented & included |
+| **Volatile RAM unlock** | Historical EU G81 experiment | No (reverts on power-off) | Flash untouched in the reported run | USB write tool disabled |
 | **Persistent CFW** | Patch firmware + unsigned SD update | **Yes** (survives battery-out) | Medium | 🟥 **`[REDACTED]` — does not work out of the box** |
 
-- **Non-destructive volatile path:** [`docs/VOLATILE-RAM-UNLOCK.md`](docs/VOLATILE-RAM-UNLOCK.md) leaves the camera's flash memory and firmware signatures completely untouched and resets automatically on power-off.
+- **Volatile experiment:** [Research notes and current tool status](docs/VOLATILE-RAM-UNLOCK.md).
 - **Persistent CFW path:** Conceptually documented for educational and transparency purposes only; all circumvention, signature-bypass, and CFW-packaging scripts have been redacted for legal reasons.
 
 ---
@@ -70,7 +70,7 @@ flowchart LR
 
 - **Architectural & reverse-engineering documentation** — how the UPD container format, reduced-round AES-128-CBC encryption, and the `is_eu_limit_active()` double-gate limit work.
 - **Read-only inspection & analysis scripts** — standalone Python tools for inspecting official UPD containers, reading RAM via USB service mode, and searching offline dumps for time-limit constants.
-- **Non-destructive volatile RAM unlock** — [`tools/g81_ram_unlock.py`](tools/g81_ram_unlock.py) (zero flash writes, no signature bypass).
+- **Historical volatile RAM unlock** — documented for the tested EU G81. The public USB write entry points are disabled.
 - **Transparent `[REDACTED]` stubs** — files removed for legal reasons remain visible in `tools/` as explicit `[REDACTED]` placeholders rather than disappearing silently.
 
 ## What This Repo Does NOT Contain
@@ -87,7 +87,7 @@ flowchart LR
 ## The Research in 30 Seconds
 
 1. **The limit** is enforced by an EU check function `is_eu_limit_active()` at `VA 0x800bf4a0` in the `program` section, gated by both a hardware-strap RAM flag (`0x01f74dac`) and an EU region flag (`0x00040426`).
-2. **Volatile RAM unlock (non-destructive):** Setting the volatile runtime flag `0x01f74dac` (`0 → 1`) via USB service mode lifts the 29:59 cap until the camera is powered off — without touching flash or firmware signatures.
+2. **Volatile RAM unlock:** The author observed that a volatile flag lifted the time limit until power-off on the test camera. The write command is disabled.
 3. **Firmware encryption:** Modules in Panasonic's UPD container use AES-128-CBC with a reduced round count (5 rounds for most modules, 4 for `avchd_info`). No keys are shipped in this repo.
 4. **Persistent patch (concept):** Returning `0` unconditionally from `is_eu_limit_active()` lifts the EU timer at the firmware level.
 5. **CFW packaging & signature verification bypass:** **`[REDACTED]`** — the circumvention scripts, offsets, and actionable steps used to package unsigned firmware and bypass ECDSA signature verification on my own camera have been removed for legal reasons.
@@ -119,8 +119,8 @@ flowchart LR
 | `g81_usb_probe.py` | Check USB service-mode descriptors (read-only) | ✅ Included |
 | `g81_service_read.py` | Read RAM via USB service mode (read-only) | ✅ Included |
 | `g81_vollsnap.py` | Read-only 1 KiB RAM block snapshot (bypass block `[REDACTED]`) | ✅ Included |
-| `g81_ram_unlock.py` | Volatile RAM unlock (`0x01f74dac`, zero-flash, no sig bypass) | ✅ Included |
-| `g81_write_probe.py` | Reversible single-halfword diagnostic RAM probe | ✅ Included |
+| `g81_ram_unlock.py` | Historical volatile RAM unlock | USB writes disabled |
+| `g81_write_probe.py` | Historical single-halfword diagnostic probe | USB writes disabled |
 | `limit_hunt.py` | Search offline dumps for time-limit constants (read-only) | ✅ Included |
 | `const_scan.py` | Offline constant scanner (read-only) | ✅ Included |
 | `time_constants.py` | Offline time-constant pattern scan (read-only) | ✅ Included |
