@@ -27,12 +27,14 @@ continuous recording past 30 minutes:
 
 ### Video Demo (Firmware Screen & `R41m27s` Recording Timer)
 
-https://github.com/HBHManagement/lumix-g81-recording-limit-hack/releases/download/v1.0-cfw-proof/g81-proof.mp4
+| `HolmeBengtCFW Ver.1.6` in the camera menu | Live recording timer `R41m27s` |
+|---|---|
+| <img src="media/proof-cfw-version.jpg" width="380" alt="Firmware display showing HolmeBengtCFW Ver.1.6"> | <img src="media/proof-timer.jpg" width="380" alt="Live view showing recording timer R41m27s"> |
 
-<video
-  src="https://github.com/HBHManagement/lumix-g81-recording-limit-hack/releases/download/v1.0-cfw-proof/g81-proof.mp4"
-  controls muted playsinline width="360">
-</video>
+▶ **[Watch the 16-second proof clip](https://github.com/HBHManagement/lumix-g81-recording-limit-hack/releases/download/v1.0-cfw-proof/g81-proof.mp4)** — 1080×1920, H.264, no audio, 6.8 MB. Camera menu → firmware screen → continuous recording with the timer running past 30 minutes, then a battery-out persistence check.
+
+<!-- Inline player: GitHub strips <video> tags from READMEs, so the clip is served as a release asset.
+     A real inline player would need a github.com/user-attachments URL (drag & drop in the web editor). -->
 
 ---
 
