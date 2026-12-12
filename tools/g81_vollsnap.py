@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Read-only 1024-byte block snapshot tool over Panasonic USB service mode.
+# SPDX-License-Identifier: MIT
+"""g81_vollsnap.py — Read-only 1 KiB RAM block snapshot over Panasonic USB service mode.
 
-Strictly read-only: uses only Transport.read_block (Op 0x5C, never Op 0x9C).
-Saves a JSON snapshot with timestamp and hex-encoded 1 KiB blocks so you have
-an exact baseline before any volatile RAM experiment.
+Strictly read-only: uses only Transport.read_block (op 0x5C, never op 0x9C).
+Saves a local JSON baseline snapshot before running the volatile RAM unlock.
+
+Usage:
+    python3 tools/g81_vollsnap.py --out pre-snapshot.json
+    python3 tools/g81_vollsnap.py --plan reports/g81-vollsnap-plan-min.json --out pre-snapshot.json
 """
 from __future__ import annotations
 
@@ -16,20 +20,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from g81_service_read import BLOCK_BYTES, Transport  # noqa: E402
 
-# Default 1 KiB-aligned blocks covering the EU recording-limit flags (G81 V1.60)
+# Default 4 safe 1 KiB-aligned blocks covering Stage A & target flag (G81 V1.60)
 DEFAULT_BLOCKS = [
-    0x00040400,  # covers 0x00040426, 0x00040428
-    0x80040400,  # covers 0x80040426 (cached)
-    # [REDACTED] — signature-policy RAM block omitted for legal reasons
+    0x00040400,  # covers 0x00040426, 0x00040428 (read-only baseline)
+    0x80040400,  # covers 0x80040426 (cached alias)
     0x01D9C400,  # covers 0x01d9c51c, 0x01d9c520, 0x01d9c524
-    0x01F74C00,  # covers 0x01f74dac
+    0x01F74C00,  # covers 0x01f74dac (target volatile flag)
 ]
 
 
 def load_plan(path: Path | None) -> list[int]:
     if path is None:
         return list(DEFAULT_BLOCKS)
-    obj = json.loads(path.read_text())
+    obj = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(obj, dict):
         raw = obj.get("addresses") or obj.get("adressen")
         if raw is None:
@@ -41,16 +44,16 @@ def load_plan(path: Path | None) -> list[int]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Read-only 1 KiB RAM block snapshot via USB service mode (Op 0x5C)."
+        description="Read-only 1 KiB RAM block snapshot via USB service mode (op 0x5C)."
     )
     ap.add_argument(
         "--plan",
         type=Path,
         default=None,
-        help="Optional JSON file with block base addresses (default: 4 G81 V1.60 blocks; signature-gate block redacted).",
+        help="Optional JSON file with 1 KiB-aligned block addresses (default: 4 G81 V1.60 blocks).",
     )
-    ap.add_argument("--out", type=Path, required=True, help="Output JSON snapshot file.")
-    ap.add_argument("--pause-ms", type=int, default=30, help="Delay between block reads in ms.")
+    ap.add_argument("--out", type=Path, required=True, help="Output JSON snapshot file (keep local).")
+    ap.add_argument("--pause-ms", type=int, default=100, help="Delay between block reads in ms (default: 100).")
     args = ap.parse_args()
 
     addrs = load_plan(args.plan)
@@ -78,12 +81,14 @@ def main() -> int:
                 "errors": errors,
                 "blocks": blocks,
             },
-            indent=0,
+            indent=2,
         )
+        + "\n",
+        encoding="utf-8",
     )
     print(
         f"OK {len(blocks)} blocks x {BLOCK_BYTES} B, {errors} errors, "
-        f"{time.time() - t0:.0f} s -> {args.out}"
+        f"{time.time() - t0:.1f} s -> {args.out}"
     )
     return 0 if errors == 0 else 1
 

@@ -11,5 +11,6 @@ G81_FW_KEY
 .env
 GUARD-*.jsonl
 g81-*.json
+!reports/g81-vollsnap-plan-min.json
 __pycache__/
 *.pyc

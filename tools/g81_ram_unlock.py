@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Whitelist-restricted volatile RAM unlock for Lumix G81 V1.60 (EU).
+# SPDX-License-Identifier: MIT
+"""g81_ram_unlock.py — Whitelist-restricted volatile RAM unlock for Lumix G81 V1.60 (EU).
 
 Writes ONLY the single verified volatile RAM halfword:
   0x01f74dac : 0x0000 -> 0x0001
@@ -8,7 +9,7 @@ Safety guards enforced in code:
   - Hard whitelist: only 0x01f74dac is accepted.
   - Explicit --yes-write flag is required.
   - Pre-read verifies the current value is 0x0000 before writing.
-  - --noop mode writes the current value (0x0000) back to test Op 0x9C ACK safely.
+  - --noop mode writes the current value (0x0000) back to test op 0x9C ACK safely.
   - Immediate read-back verifies the written value.
   - Every pre/post state is logged to GUARD-ram-unlock.jsonl.
   - Volatile only: power off + battery removal (10 s) reverts everything.
@@ -33,7 +34,7 @@ GUARD_LOG = Path(__file__).resolve().parent.parent / "GUARD-ram-unlock.jsonl"
 
 def log_guard(entry: dict) -> None:
     entry["utc"] = datetime.now(timezone.utc).isoformat()
-    with GUARD_LOG.open("a") as fh:
+    with GUARD_LOG.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     print("[guard]", json.dumps(entry, ensure_ascii=False), flush=True)
 
@@ -56,12 +57,12 @@ def main() -> int:
     ap.add_argument(
         "--yes-write",
         action="store_true",
-        help="Confirm you accept all risk and intentionally allow a volatile Op 0x9C write.",
+        help="Confirm you accept all risk and intentionally allow a volatile op 0x9C write.",
     )
     args = ap.parse_args()
 
     if not args.yes_write:
-        print("ABORT: Pass --yes-write to acknowledge volatile Op 0x9C RAM write.", file=sys.stderr)
+        print("ABORT: Pass --yes-write to acknowledge volatile op 0x9C RAM write.", file=sys.stderr)
         return 2
 
     if args.addr not in WHITELIST:

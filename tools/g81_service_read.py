@@ -1,27 +1,16 @@
 #!/usr/bin/env python3
-"""
-g81_service_read.py — READ-ONLY service transport module for the Lumix DMC-G81.
+# SPDX-License-Identifier: MIT
+"""g81_service_read.py — Strictly READ-ONLY USB service transport for Lumix DMC-G81.
 
-This module can ONLY read. A write command (Op 0x9C) is deliberately not
-implemented — not by accident, but because write attempts are only to be
-carried out on a second camera body (deliberate safety rule: write tests
-only on a second enclosure).
+Implements only read operations (op 0x9B halfword read, op 0x5C 1 KiB block read).
+Write operations (op 0x9C) are intentionally omitted so read-only sessions cannot
+modify camera RAM by accident.
 
-Protocol (confirmed by three models):
-  - Lumix S5  : github.com/rileydeacon/s5-unlocker (MIT), op 0x9B/0x9C
-  - Lumix GX9 : eigene RAM-Write-Messung, Frame 08 00 ff 9c 20 00 37 85 a5 5a … 76
-  - Lumix GM5 : firmware read over the same transport
-  Frame: 16 bytes, tx[0]=8, tx[2]=0xFF, tx[3]=Op, tx[4:8]=address (LE),
-  tx[14]=sum of bytes 1..13, tx[15]=0. Before every bulk transfer a
-  control request (bmRequestType 0x40, bRequest 0, wIndex 0 = OUT, 1 = IN).
-  Response: 1 type byte (8 for reads), then a 16-byte frame with rx[3]=0x36,
-  rx[14]=checksum, rx[15]=0; value = rx[4] | rx[5]<<8.
-
-Aufruf:
-    python3 g81_service_read.py --check
-    python3 g81_service_read.py --read 0x80000000
-    python3 g81_service_read.py --read-list addr.txt --out values.json
-    python3 g81_service_read.py --section 0x86820000 --count 32
+Usage:
+    python3 tools/g81_service_read.py --check
+    python3 tools/g81_service_read.py --read 0x01f74dac
+    python3 tools/g81_service_read.py --read 0x00040426 --read 0x01f74dac --out stageA.json
+    python3 tools/g81_service_read.py --block-check 0x01f74c00
 """
 from __future__ import annotations
 
@@ -39,10 +28,11 @@ OP_BLOCK = 0x5C
 BLOCK_BYTES = 1024
 BLOCK_FRAME_BYTES = 1030
 TIMEOUT_MS = 4000
-DEFAULT_PAUSE_MS = 100  # proven community-research default: fast reads have frozen cameras
+DEFAULT_PAUSE_MS = 100  # conservative default: fast reads have frozen cameras
 
-def frame_sum(buf) -> int:
-    """Sum of bytes 1..len-3 — identical to g_sum() in the S5 reference tool."""
+
+def frame_sum(buf: bytes) -> int:
+    """8-bit sum of bytes 1..len-3."""
     total = 0
     for i in range(1, len(buf) - 2):
         total = (total + buf[i]) & 0xFF
@@ -60,7 +50,7 @@ def build_read_frame(addr: int) -> bytes:
 
 
 def build_block_frame(start: int) -> bytes:
-    """1-KiB block read, Op 0x5C — class-one frame with exclusive end address."""
+    """1 KiB block read frame (op 0x5C) with exclusive end address."""
     tx = bytearray(BLOCK_FRAME_BYTES)
     tx[0] = 1
     tx[2] = 0xFF
@@ -72,14 +62,13 @@ def build_block_frame(start: int) -> bytes:
 
 
 class Transport:
-    """Thin wrapper around pyusb. Read-only operations."""
+    """Thin pyusb wrapper supporting read-only service operations."""
 
     def __init__(self, device, out_ep: int, in_ep: int):
         self.device = device
         self.out_ep = out_ep
         self.in_ep = in_ep
 
-    # -- Setup ---------------------------------------------------------
     @classmethod
     def open(cls) -> "Transport":
         try:
@@ -87,24 +76,22 @@ class Transport:
             import usb.core  # noqa: PLC0415
         except ImportError as exc:
             raise SystemExit(
-                f"Missing: {exc}. Install with:\n"
+                f"Missing dependency: {exc}. Install with:\n"
                 "  python3 -m pip install --user pyusb libusb-package"
             ) from exc
 
         backend = libusb_package.get_libusb1_backend()
-        dev = usb.core.find(idVendor=PANASONIC_VID, idProduct=SERVICE_PID,
-                            backend=backend)
+        dev = usb.core.find(idVendor=PANASONIC_VID, idProduct=SERVICE_PID, backend=backend)
         if dev is None:
             raise SystemExit(
-                "No camera with ID 04DA:2370 found.\n"
-                "  - Use a data cable (not a charging cable) with the local computer\n"
-                "  - Turn the camera on; if necessary first enter service mode\n"
-                "    (key combo: your own service-mode quick guide)\n"
-                "  - Check the ID: python3 g81_usb_probe.py"
+                "No Lumix camera in USB service mode (04DA:2370) found.\n"
+                "  - Use a direct USB data cable (not charge-only)\n"
+                "  - Boot the camera into USB service mode (not PC mode 04DA:2372)\n"
+                "  - Verify with: python3 tools/g81_usb_probe.py"
             )
         try:
             dev.set_configuration()
-        except Exception:  # noqa: BLE001  (already configured is not an error)
+        except Exception:  # noqa: BLE001
             pass
 
         out_ep = in_ep = None
@@ -122,9 +109,8 @@ class Transport:
         print(f"[i] Endpoints: OUT {out_ep:#04x}  IN {in_ep:#04x}", file=sys.stderr)
         return cls(dev, out_ep, in_ep)
 
-    # -- Protocol steps ---------------------------------------------
     def _prepare(self, index: int) -> None:
-        """Panasonic control request before every transfer (wIndex 0 = OUT, 1 = IN)."""
+        """Vendor control transfer before every bulk transfer (wIndex 0=OUT, 1=IN)."""
         self.device.ctrl_transfer(0x40, 0, 0, index, None, timeout=TIMEOUT_MS)
 
     def read_half(self, addr: int) -> int:
@@ -140,9 +126,9 @@ class Transport:
         self._prepare(1)
         rx = bytes(self.device.read(self.in_ep, FRAME_BYTES, timeout=TIMEOUT_MS))
         if len(rx) != FRAME_BYTES:
-            raise RuntimeError(f"Response length {len(rx)} instead of {FRAME_BYTES}")
+            raise RuntimeError(f"Unexpected response length {len(rx)} (expected {FRAME_BYTES})")
         if rx[3] != 0x36:
-            raise RuntimeError(f"Unexpected response op: {rx[3]:#04x} (expected 0x36)")
+            raise RuntimeError(f"Unexpected reply op: {rx[3]:#04x} (expected 0x36)")
         if rx[14] != frame_sum(rx) or rx[15] != 0:
             raise RuntimeError(
                 f"Invalid checksum/terminator (rx14={rx[14]:#04x} "
@@ -151,14 +137,14 @@ class Transport:
         return rx[4] | (rx[5] << 8)
 
     def read_block(self, start: int, pause_ms: int = DEFAULT_PAUSE_MS) -> bytes:
-        """1024 bytes from start (must be 1024-byte aligned), Op 0x5C."""
+        """Read 1024 bytes starting at a 1024-byte aligned address (op 0x5C)."""
         if start % BLOCK_BYTES:
-            raise ValueError("Start address is not 1024-byte aligned")
+            raise ValueError("Start address must be 1024-byte aligned")
         tx = build_block_frame(start)
         self._prepare(0)
         self.device.write(self.out_ep, tx, timeout=TIMEOUT_MS)
         if pause_ms:
-            time.sleep(pause_ms / 1000.0)   # pause per community guidance
+            time.sleep(pause_ms / 1000.0)
         self._prepare(1)
         typ = self.device.read(self.in_ep, 1, timeout=TIMEOUT_MS)
         if len(typ) != 1 or typ[0] != 1:
@@ -166,19 +152,18 @@ class Transport:
         self._prepare(1)
         rx = bytes(self.device.read(self.in_ep, BLOCK_FRAME_BYTES, timeout=TIMEOUT_MS))
         if len(rx) != BLOCK_FRAME_BYTES:
-            raise RuntimeError(f"Response length {len(rx)} instead of {BLOCK_FRAME_BYTES}")
+            raise RuntimeError(f"Unexpected response length {len(rx)} (expected {BLOCK_FRAME_BYTES})")
         if rx[0] != 1 or rx[1] != 0 or rx[2] != 0xFF or rx[3] != 0x05:
             raise RuntimeError(
-                f"Unexpected response header: {rx[0]:#04x} {rx[1]:#04x} {rx[2]:#04x} {rx[3]:#04x}"
+                f"Unexpected block header: {rx[0]:#04x} {rx[1]:#04x} {rx[2]:#04x} {rx[3]:#04x}"
             )
         if rx[-2] != frame_sum(rx) or rx[-1] != 0:
             raise RuntimeError(
                 f"Invalid checksum/terminator (rx-2={rx[-2]:#04x} "
                 f"computed={frame_sum(rx):#04x} rx-1={rx[-1]:#04x}) — aborting"
             )
-        return rx[4:4 + BLOCK_BYTES]
+        return rx[4 : 4 + BLOCK_BYTES]
 
-    # -- Read convenience helpers -------------------------------------
     def read_many(self, addrs: list[int], pause: float = 0.02) -> dict[str, int]:
         out: dict[str, int] = {}
         for addr in addrs:
@@ -191,28 +176,17 @@ class Transport:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="G81 service transport, read-only")
-    ap.add_argument("--check", action="store_true",
-                    help="connection, endpoints and one test value (0x80000000)")
-    ap.add_argument("--read", type=lambda s: int(s, 0), action="append",
-                    help="read one address (repeatable)")
-    ap.add_argument("--read-list", type=Path, help="file with addresses, one per line")
-    ap.add_argument("--section", type=lambda s: int(s, 0),
-                    help="base address for a range")
-    ap.add_argument("--count", type=int, default=0, help="number of halfwords in the range")
-    ap.add_argument("--step", type=int, default=2, help="step size in the range (default 2)")
-    ap.add_argument("--out", type=Path, help="write result as JSON")
-    ap.add_argument("--tolerant", action="store_true",
-                    help="when mapping: log errors and continue "
-                         "(abort only after 3 consecutive errors)")
-    ap.add_argument("--block-check", type=lambda s: int(s, 0),
-                    help="read one 1-KiB block (Op 0x5C) and verify against halfword reads")
-    ap.add_argument("--dump", type=lambda s: int(s, 0),
-                    help="block dump from this address (1024-byte aligned)")
-    ap.add_argument("--blocks", type=int, default=0, help="number of 1-KiB blocks in the dump")
-    ap.add_argument("--pause-ms", type=int, default=DEFAULT_PAUSE_MS,
-                    help=f"pause after each block in ms (default {DEFAULT_PAUSE_MS})")
-    ap.add_argument("--outfile", type=Path, help="target file of the dump (appended to)")
+    ap = argparse.ArgumentParser(description="Lumix G81 USB service transport (strictly read-only).")
+    ap.add_argument("--check", action="store_true", help="Verify connection and read liveness word (0x80000000).")
+    ap.add_argument("--read", type=lambda s: int(s, 0), action="append", help="Read a 16-bit halfword (repeatable).")
+    ap.add_argument("--read-list", type=Path, help="Text file with one hex address per line.")
+    ap.add_argument("--section", type=lambda s: int(s, 0), help="Base address for a halfword range read.")
+    ap.add_argument("--count", type=int, default=0, help="Number of halfwords to read in --section.")
+    ap.add_argument("--step", type=int, default=2, help="Step size for --section (default: 2).")
+    ap.add_argument("--out", type=Path, help="Save read values as JSON.")
+    ap.add_argument("--tolerant", action="store_true", help="Continue on errors (abort after 3 consecutive errors).")
+    ap.add_argument("--block-check", type=lambda s: int(s, 0), help="Read one 1 KiB block (op 0x5C) and cross-check.")
+    ap.add_argument("--pause-ms", type=int, default=DEFAULT_PAUSE_MS, help=f"Pause after block reads in ms (default {DEFAULT_PAUSE_MS}).")
     args = ap.parse_args()
 
     addrs: list[int] = list(args.read or [])
@@ -227,17 +201,16 @@ def main() -> int:
     if args.section is not None and args.count:
         addrs.extend(tr.range_addrs(args.section, args.count, args.step))
 
-    if args.check or not (addrs or args.block_check is not None or args.dump is not None):
+    if args.check or not (addrs or args.block_check is not None):
         probe = 0x80000000
         try:
             val = tr.read_half(probe)
             print(f"OK  read test {probe:#010x} -> {val:#06x}")
         except Exception as exc:  # noqa: BLE001
-            print(f"Read test failed: {exc}")
+            print(f"Read test failed: {exc}", file=sys.stderr)
             return 1
-        if not (addrs or args.block_check is not None or args.dump is not None):
-            print("Note: only the read test was run (read-only, nothing sent "
-                  "except op 0x9B).")
+        if not (addrs or args.block_check is not None):
+            print("Note: read-only liveness check complete (only op 0x9B sent).")
             return 0
 
     if args.block_check is not None:
@@ -247,33 +220,12 @@ def main() -> int:
         ok = True
         for i in range(8):
             w = tr.read_half(args.block_check + i * 2)
-            b = int.from_bytes(data[i * 2:i * 2 + 2], "little")
+            b = int.from_bytes(data[i * 2 : i * 2 + 2], "little")
             if w != b:
                 ok = False
                 print(f"  MISMATCH @+{i * 2:#04x}: halfword={w:#06x} block={b:#06x}")
         print("Cross-check halfword <-> block:", "IDENTICAL (block mode verified)" if ok else "MISMATCH")
         return 0 if ok else 1
-
-    if args.dump is not None:
-        n = args.blocks or 1
-        outfile = args.outfile or Path(f"dump-{args.dump:#010x}-{n}blk.bin")
-        written = 0
-        with open(outfile, "ab") as fh:
-            for i in range(n):
-                addr = args.dump + i * BLOCK_BYTES
-                try:
-                    data = tr.read_block(addr, args.pause_ms)
-                except Exception as exc:  # noqa: BLE001
-                    print(f"Block {i} @ {addr:#010x} ERROR: {exc}")
-                    print("Aborting — dump is preserved, resume with "
-                          f"--dump {addr:#010x}")
-                    break
-                fh.write(data)
-                written += 1
-                if i % 32 == 0 or i == n - 1:
-                    print(f"  {i + 1}/{n} ({100 * (i + 1) / n:.1f}%) @ {addr:#010x}")
-        print(f"Written: {outfile} ({written} blocks, {written * BLOCK_BYTES} bytes)")
-        return 0
 
     values: dict[str, int] = {}
     errors: dict[str, str] = {}
@@ -287,16 +239,15 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             errors[f"{addr:#010x}"] = str(exc)
             streak += 1
-            print(f"{addr:#010x} = ERROR: {exc}")
+            print(f"{addr:#010x} = ERROR: {exc}", file=sys.stderr)
             if not args.tolerant or streak >= 3:
-                print("Aborting — after a failed validation no further reads are done.")
+                print("Aborting after validation error.", file=sys.stderr)
                 break
 
     if args.out:
-        args.out.write_text(json.dumps(
-            {"values": values, "errors": errors}, indent=2))
+        args.out.write_text(json.dumps({"values": values, "errors": errors}, indent=2) + "\n")
         print(f"\nWritten: {args.out} ({len(values)} values, {len(errors)} errors)")
-    return 0
+    return 0 if not errors else 1
 
 
 if __name__ == "__main__":

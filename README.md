@@ -124,7 +124,8 @@ flowchart LR
 | **`g81_sigbypass.py`** | RAM ECDSA signature-check circumvention script | 🟥 **`[REDACTED]`** (legal reasons) |
 | `g81_usb_probe.py` | Check USB service-mode descriptors (read-only) | ✅ Included |
 | `g81_service_read.py` | Read RAM via USB service mode (read-only) | ✅ Included |
-| `g81_vollsnap.py` | Read-only 1 KiB RAM block snapshot (bypass block `[REDACTED]`) | ✅ Included |
+| `g81_vollsnap.py` | Read-only 1 KiB RAM block snapshot (4 safe blocks default) | ✅ Included |
+| `g81_usb_reset.py` | Soft USB reset + liveness re-check if a session stalls | ✅ Included |
 | `g81_ram_unlock.py` | Volatile RAM unlock (`0x01f74dac`, zero-flash, no sig bypass) | ✅ Included |
 | `g81_write_probe.py` | Reversible single-halfword diagnostic RAM probe | ✅ Included |
 | `limit_hunt.py` | Search offline dumps for time-limit constants (read-only) | ✅ Included |
