@@ -130,6 +130,13 @@ All included tools use the Python 3 standard library only (USB tools additionall
 
 ---
 
+## Offline checks
+
+Run the local regression suite with `python3 -B -m unittest discover -s tests -v`
+and repeat with `-O` to check optimized mode. CI runs both modes on Python
+3.11 and 3.14 as tests are added. These checks use synthetic data and exercise
+local tooling without a camera.
+
 ## Safety, Legal & Liability
 
 > [!CAUTION]
