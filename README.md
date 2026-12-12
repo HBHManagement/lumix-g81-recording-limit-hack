@@ -15,20 +15,20 @@ An independent reverse-engineering project documenting how the legacy European
 
 ## Live-Verified Proof
 
-The unlock was **live-verified** on my own EU Lumix DMC-G81 — including a
-battery-out persistence test and a continuous recording past 30 minutes:
+The unlock was **live-verified** on my own EU Lumix DMC-G81 — showing custom
+firmware (`HolmeBengtCFW Ver.1.6`) in the camera menu, a live recording timer
+of **`R41m27s`** (above the 29:59 cap), a battery-out persistence test, and a
+continuous recording past 30 minutes:
 
-- **Proof post & video on Reddit:** https://www.reddit.com/r/Lumix/s/kJX7B9DaPS
-- **Project showcase:** https://cfw.holmebengt.com
+> 📹 **Reddit Discussion & Proof Post:**
+> **[First ever custom firmware for the G81 removes the 30-min recording limit — r/Lumix](https://www.reddit.com/r/Lumix/comments/1yf4mq9/first_ever_custom_firmwear_for_the_g81_removes/)**
+>
+> 🌐 **Project Showcase:** https://cfw.holmebengt.com
 
-<!--
-HOW TO EMBED YOUR PROOF VIDEO DIRECTLY IN THIS README ON GITHUB:
-1. Open this README.md on GitHub and click the Edit (pencil) icon.
-2. Drag and drop your proof .mp4 / .mov video (up to ~10 MB) right below this comment.
-3. GitHub will automatically upload it and insert a player link like:
-   https://github.com/user-attachments/assets/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-4. Delete this comment and commit!
--->
+### Video Demo (Firmware Screen & `R41m27s` Recording Timer)
+
+<!-- VIDEO-PLATZHALTER: Beweisvideo hier per Drag & Drop in den GitHub-Datei-Editor ziehen.
+     GitHub ersetzt diese Zeile dann durch eine freistehende user-attachments-URL. -->
 
 ---
 
