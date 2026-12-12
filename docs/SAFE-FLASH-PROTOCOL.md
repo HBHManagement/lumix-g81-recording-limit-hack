@@ -77,13 +77,16 @@ gate was simulated open.)*
 ### C1. USB Connection
 
 ```bash
-python3 tools/g81_usb_probe.py
+python3 tools/g81_usb_probe.py --descriptors
 python3 tools/g81_service_read.py --check
 ```
 
 - [ ] USB device: `VID 04DA, PID 2370`
 - [ ] `--check` returns: `0x80000000 -> 0x0012`
 - [ ] Endpoints: `OUT 0x01`, `IN 0x82`
+
+The descriptor check uses PyUSB. On macOS, the probe without arguments
+also offers an inventory-based check of device IDs.
 
 ### C2. Read-Only RAM Reference Check
 
@@ -114,7 +117,13 @@ Expected values on EU G81 V1.60:
 python3 tools/g81_vollsnap.py --out g81-pre-experiment-snapshot.json
 ```
 
-- [ ] Snapshot file created with 0 errors.
+- [ ] The snapshot command returned `0`.
+- [ ] JSON reports `errors: 0` and `interrupted: false`.
+- [ ] The keys in `blocks` match every address in `requested_addresses`.
+
+A partial snapshot keeps completed blocks and records the error or
+interruption. Ctrl+C returns `130`. The output is published without replacing
+an existing file.
 
 ---
 
