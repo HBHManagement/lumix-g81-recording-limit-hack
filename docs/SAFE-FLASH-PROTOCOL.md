@@ -147,6 +147,10 @@ Whenever performing any official Panasonic firmware update:
 > are omitted because the prerequisite CFW-building and signature-bypass tools
 > are redacted.
 
+Treat a read-only snapshot as diagnostic evidence. Battery removal resets
+volatile state only. The public release provides no verified procedure for
+restoring stock firmware after a custom firmware write.
+
 ---
 
 ## Phase G: Post-Test Verification Criteria (Historical Record)
