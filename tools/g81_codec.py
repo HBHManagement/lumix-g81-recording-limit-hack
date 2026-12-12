@@ -10,8 +10,7 @@ by Panasonic in UPD firmware modules:
       rounds = 4  for avchd_info,
       rounds = 10 would be classic AES-128.
   - Mode: CBC, 16-byte blocks. The IV (called "f16" here) is stored per
-    module in the module table of the UPD container (field at entry+44,
-    first 16 bytes).
+    module in the UPD module table, as a 16-byte field at entry+60.
   - The key is SIXTEEN bytes long and is NOT provided.
     It must be passed as a hexadecimal string:
       --key <32 hex chars>   or   environment variable G81_FW_KEY
@@ -27,8 +26,16 @@ Standard library only. Without --key/--iv no cryptography takes place.
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import os
 import sys
+
+if __package__:
+    from .local_outputs import PublicationUnverifiedError, publish_outputs, read_input, validate_destinations
+    from .new_outputs import print_diagnostic, write_binary_stdout
+else:
+    from local_outputs import PublicationUnverifiedError, publish_outputs, read_input, validate_destinations
+    from new_outputs import print_diagnostic, write_binary_stdout
 
 SBOX = [
     0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
@@ -57,7 +64,8 @@ RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36]
 def expand_key(key: bytes, rounds: int) -> list[list[int]]:
     """Standard AES-128 key schedule; with reduced rounds only the first
     `rounds` round keys are used (exactly the Panasonic behavior)."""
-    assert len(key) == 16 and rounds in (4, 5, 10)
+    if len(key) != 16 or rounds not in (4, 5, 10):
+        raise ValueError("AES-128 requires a 16-byte key and a supported round count.")
     words = [list(key[i:i + 4]) for i in range(0, 16, 4)]
     for i in range(4, 4 * (rounds + 1)):
         t = list(words[i - 1])
@@ -148,7 +156,8 @@ def decrypt_block(block: bytes, schedule, rounds: int) -> bytes:
 
 
 def cbc_encrypt(data: bytes, key: bytes, iv: bytes, rounds: int) -> bytes:
-    assert len(data) % 16 == 0 and len(iv) == 16
+    if len(data) % 16 or len(iv) != 16:
+        raise ValueError("CBC requires complete 16-byte blocks and a 16-byte IV.")
     schedule = expand_key(key, rounds)
     prev, out = iv, bytearray()
     for off in range(0, len(data), 16):
@@ -159,7 +168,8 @@ def cbc_encrypt(data: bytes, key: bytes, iv: bytes, rounds: int) -> bytes:
 
 
 def cbc_decrypt(data: bytes, key: bytes, iv: bytes, rounds: int) -> bytes:
-    assert len(data) % 16 == 0 and len(iv) == 16
+    if len(data) % 16 or len(iv) != 16:
+        raise ValueError("CBC requires complete 16-byte blocks and a 16-byte IV.")
     schedule = expand_key(key, rounds)
     prev, out = iv, bytearray()
     for off in range(0, len(data), 16):
@@ -182,27 +192,43 @@ def load_key(cli_key: str | None) -> bytes:
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__,
-                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Exit status 3 means the output was written, but its requested path could not be verified.",
+    )
     p.add_argument('mode', choices=['e', 'd'], help='e = encrypt, d = decrypt')
     p.add_argument('iv', help='IV as 32 hex chars (e.g. f16 field from the module table)')
     p.add_argument('rounds', type=int, choices=[4, 5, 10])
     p.add_argument('--key', help='AES-128 key (32 hex chars); alternatively env G81_FW_KEY')
     p.add_argument('infile', nargs='?')
     p.add_argument('outfile', nargs='?')
-    a = p.parse_args(argv)
+    a = p.parse_intermixed_args(argv)
     key = load_key(a.key)
-    iv = bytes.fromhex(a.iv.strip().lower())
+    try:
+        iv = bytes.fromhex(a.iv.strip())
+    except ValueError:
+        p.error("IV must be 32 hex characters.")
     if len(iv) != 16:
-        raise SystemExit('IV must be 32 hex characters.')
-    raw = open(a.infile, 'rb').read() if a.infile else sys.stdin.buffer.read()
-    if len(raw) % 16:
-        raise SystemExit('Input must be a multiple of 16 bytes.')
-    out = cbc_encrypt(raw, key, iv, a.rounds) if a.mode == 'e' else cbc_decrypt(raw, key, iv, a.rounds)
-    if a.outfile:
-        open(a.outfile, 'wb').write(out)
-    else:
-        sys.stdout.buffer.write(out)
+        p.error("IV must be 32 hex characters.")
+    source = Path(a.infile) if a.infile else None
+    destination = Path(a.outfile) if a.outfile else None
+    try:
+        expected_parents = validate_destinations(source, destination) if destination is not None else None
+        raw, source_identity = read_input(source) if source is not None else (sys.stdin.buffer.read(), None)
+        if len(raw) % 16:
+            raise ValueError("Input must be a multiple of 16 bytes.")
+        transform = cbc_encrypt if a.mode == "e" else cbc_decrypt
+        result = transform(raw, key, iv, a.rounds)
+        if destination is not None:
+            publish_outputs({destination: result}, source_identity=source_identity, expected_parents=expected_parents)
+        else:
+            write_binary_stdout(result, discard_on_error=__name__ == "__main__")
+    except PublicationUnverifiedError as exc:
+        print_diagnostic(f"ERROR: {exc}", file=sys.stderr)
+        return exc.exit_status
+    except (OSError, ValueError) as exc:
+        print_diagnostic(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
