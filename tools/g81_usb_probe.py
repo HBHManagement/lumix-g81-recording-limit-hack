@@ -48,10 +48,11 @@ def via_ioreg() -> list[dict]:
     cur: dict | None = None
     for line in raw.splitlines():
         stripped = line.strip()
-        if stripped.startswith("+-o "):
+        node = stripped.lstrip("| \t")
+        if node.startswith("+-o "):
             if cur and cur.get("vid") is not None:
                 devices.append(cur)
-            cur = {"name": stripped[4:].split("<")[0].strip(), "vid": None, "pid": None,
+            cur = {"name": node[4:].split("<")[0].strip(), "vid": None, "pid": None,
                    "serial": None, "raw": []}
         elif cur is not None:
             cur["raw"].append(stripped)

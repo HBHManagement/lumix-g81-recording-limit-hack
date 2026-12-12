@@ -21,6 +21,29 @@ import new_outputs
 
 
 class UsbInventoryTests(unittest.TestCase):
+    def test_ioreg_preserves_names_and_rejects_two_service_devices_with_tree_prefixes(self):
+        for prefix in ("    ", "  | ", "  | |   "):
+            raw = (
+                "+-o Controller  <class IOUSBHostDevice>\n"
+                "    +-o Fixture camera A  <class IOUSBHostDevice>\n"
+                '      "idVendor" = 1242\n'
+                '      "idProduct" = 9072\n'
+                f"{prefix}+-o Fixture camera B  <class IOUSBHostDevice>\n"
+                f'{prefix}  "idVendor" = 1242\n'
+                f'{prefix}  "idProduct" = 9072\n'
+            )
+            with self.subTest(prefix=prefix), patch.object(probe, "run", return_value=raw), \
+                 contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
+                devices = probe.via_ioreg()
+                self.assertEqual([(device["name"], device["vid"], device["pid"]) for device in devices], [
+                    ("Fixture camera A", probe.PANASONIC_VID, probe.SERVICE_PID),
+                    ("Fixture camera B", probe.PANASONIC_VID, probe.SERVICE_PID),
+                ])
+                self.assertEqual(probe.main([]), 1)
+                self.assertIn("Fixture camera A", stdout.getvalue())
+                self.assertIn("Fixture camera B", stdout.getvalue())
+                self.assertIn("found 2", stderr.getvalue())
+
     def test_probe_reports_malformed_profiler_inventory_without_a_traceback(self):
         for raw in ('[]', '{"SPUSBDataType": null}', '{"SPUSBDataType": {}}', 'not an inventory'):
             with self.subTest(raw=raw), patch.object(probe, "via_ioreg", return_value=[]), \
