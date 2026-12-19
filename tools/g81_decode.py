@@ -12,44 +12,50 @@ AES-128-CBC-encrypted section using the IV stored in the table
 
 Round count: default 5 (avchd_info: 4). See tools/g81_codec.py.
 
+The decoder verifies the plaintext SHA-256 against the selected table entry
+before publishing output. This checks consistency within the input image.
+
+Use --out together with --meta for paired file output. Without --out,
+the decoded bytes go to stdout as a stream. File publication coordinates
+through advisory locks taken by cooperating tools. Use separate paths for
+other writers. Recovery uses same-filesystem hard links to existing outputs.
+Exit status 3 means the files were written, but a requested path could not
+be confirmed after publication. Check both paths before using the output.
+
 Caution: the container is copyrighted by Panasonic. Analyze decoded
 firmware locally only; do not redistribute.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import pathlib
-import struct
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import g81_codec  # noqa: E402
+from local_outputs import PublicationUnverifiedError, publish_outputs, validate_destinations  # noqa: E402
+from new_outputs import print_diagnostic, write_binary_stdout  # noqa: E402
+from lumix_upd import (  # noqa: E402
+    CRC_START, read_g81_input, select_named_module, validate_encrypted_module, validate_g81_image,
+)
 
-MOD_TBL_OFF = 0x2EC
-MOD_TBL_CNT = 0x2E8
-MOD_ENTRY_SIZE = 0x5C
-E_FMT = '<12s4I32s16s16s'  # name, rel, size, dest, flags, f32(SHA32), f16(IV), pad
 AVCHD_INFO_ROUNDS = 4
 DEFAULT_ROUNDS = 5
 
 
-def read_table(blob: bytes):
-    cnt = struct.unpack_from('<I', blob, MOD_TBL_CNT)[0]
-    mods = []
-    for i in range(cnt):
-        ent = blob[MOD_TBL_OFF + i * MOD_ENTRY_SIZE:][:MOD_ENTRY_SIZE]
-        if len(ent) < MOD_ENTRY_SIZE:
-            break
-        name, rel, size, dest, flags, f32, f16, _pad = struct.unpack(E_FMT, ent)
-        if rel == 0 and size == 0:
-            break
-        mods.append({
-            'name': name.rstrip(b'\0').decode(errors='replace'),
-            'rel': rel, 'size': size, 'dest': dest, 'flags': flags,
-            'sha32': f32.hex(), 'iv': f16[:16].hex(),
-        })
-    return mods
+def decode_module(blob, module, key):
+    start, size = module["offset"], module["size"]
+    validate_encrypted_module(module)
+
+    rounds = AVCHD_INFO_ROUNDS if module["name"] == "avchd_info" else DEFAULT_ROUNDS
+    plain = g81_codec.cbc_decrypt(
+        blob[start:start + size], key, bytes.fromhex(module["param"]), rounds
+    )
+    if len(plain) != size or hashlib.sha256(plain).hexdigest() != module["digest"]:
+        raise ValueError(f"SHA-256 mismatch for {module['name']!r}. Check the key and input.")
+    return plain, rounds
 
 
 def main(argv=None):
@@ -60,34 +66,60 @@ def main(argv=None):
     p.add_argument('--module', help='module name (e.g. program); without --module only lists the table')
     p.add_argument('--list', action='store_true', help='only show the module table')
     p.add_argument('--out', help='output file for the decoded module')
-    p.add_argument('--meta', help='JSON output of the module metadata')
+    p.add_argument('--meta', help='JSON output of the module metadata (requires --out)')
     a = p.parse_args(argv)
+    if a.meta is not None and not a.out:
+        p.error("--meta requires --out. Omit --meta to stream decoded bytes to stdout.")
 
-    blob = pathlib.Path(a.container).read_bytes()
-    mods = read_table(blob)
-    if a.list or not a.module:
-        for m in mods:
-            print('%-12s rel=0x%08x size=%9d dest=0x%08x iv=%s' %
-                  (m['name'], m['rel'], m['size'], m['dest'], m['iv']))
-        print('%d modules' % len(mods))
+    try:
+        return run(a)
+    except KeyboardInterrupt:
+        print("Decoding interrupted.", file=sys.stderr)
+        return 130
+    except PublicationUnverifiedError as exc:
+        print_diagnostic(f"ERROR: {exc}", file=sys.stderr)
+        return exc.exit_status
+    except (ValueError, OSError) as exc:
+        print_diagnostic(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def run(args):
+    source = pathlib.Path(args.container)
+    listing = args.list or not args.module
+    out = pathlib.Path(args.out) if not listing and args.out else None
+    meta = pathlib.Path(args.meta) if out is not None and args.meta else None
+    expected_parents = validate_destinations(source, *(path for path in (out, meta) if path is not None))
+    blob, source_identity = read_g81_input(source)
+    modules = [module for module in validate_g81_image(blob) if module["size"]]
+    if listing:
+        for module in modules:
+            print("%-12s rel=0x%08x size=%9d dest=0x%08x iv=%s" % (
+                module["name"], module["offset"] - CRC_START, module["size"],
+                module["load_addr"], module["param"],
+            ))
+        print(f"{len(modules)} modules")
         return 0
 
-    m = next((x for x in mods if x['name'] == a.module), None)
-    if m is None:
-        sys.exit('Module %r not found in the table.' % a.module)
+    module = select_named_module(modules, args.module)
+    plain, rounds = decode_module(blob, module, g81_codec.load_key(args.key))
 
-    raw = blob[m['rel']:m['rel'] + m['size']]
-    rounds = AVCHD_INFO_ROUNDS if m['name'] == 'avchd_info' else DEFAULT_ROUNDS
-    key = g81_codec.load_key(a.key)
-    plain = g81_codec.cbc_decrypt(raw, key, bytes.fromhex(m['iv']), rounds)
-
-    if a.meta:
-        pathlib.Path(a.meta).write_text(json.dumps(m, indent=2))
-    if a.out:
-        pathlib.Path(a.out).write_bytes(plain)
-        print('%s: %d bytes decoded (rounds=%d) -> %s' % (m['name'], len(plain), rounds, a.out))
+    outputs = {}
+    if out is not None:
+        outputs[out] = plain
     else:
-        sys.stdout.buffer.write(plain)
+        write_binary_stdout(plain, discard_on_error=__name__ == "__main__")
+    if meta is not None:
+        info = {
+            "name": module["name"], "rel": module["offset"] - CRC_START,
+            "size": module["size"], "dest": module["load_addr"], "flags": module["flags"],
+            "sha32": module["digest"], "iv": module["param"],
+        }
+        outputs[meta] = json.dumps(info, indent=2).encode("utf-8")
+    if outputs:
+        publish_outputs(outputs, source_identity=source_identity, expected_parents=expected_parents)
+    if out is not None:
+        print_diagnostic(f"{module['name']}: {len(plain)} verified bytes (rounds={rounds}) -> {out}")
     return 0
 
 

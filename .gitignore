@@ -14,3 +14,4 @@ g81-*.json
 !reports/g81-vollsnap-plan-min.json
 __pycache__/
 *.pyc
+.g81-output.lock
