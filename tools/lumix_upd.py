@@ -25,6 +25,11 @@ import struct
 import sys
 import zlib
 
+if __package__:
+    from .new_outputs import print_diagnostic, write_new_output
+else:
+    from new_outputs import print_diagnostic, write_new_output
+
 MAGIC = b"UPD\x00"
 HDR1_OFF = 0x000          # first header
 HDR2_OFF = 0x2A0          # second header (contains data start/length/count)
@@ -239,25 +244,53 @@ def cmd_extract(a):
 
 
 def rom_txt_to_bin(path):
-    """Service-mode 'ROM BACKUP' text dump: lines 'Hxxx b0,b1,...' (hex bytes)."""
-    out = bytearray()
-    with open(path, errors="replace") as f:
-        for line in f:
-            m = re.match(r"H([0-9A-Fa-f]{3}) (.*)", line)
-            if m:
-                for w in m.group(2).strip().split(","):
-                    w = w.strip()
-                    if w:
-                        out += bytes.fromhex(w)
-    return bytes(out)
+    """Read contiguous Hxxx records starting at H000 from a ROM BACKUP export."""
+    record_pattern = re.compile(r"H([0-9A-Fa-f]{3})[ \t]+(.+)")
+    size_pattern = re.compile(r"#@4:([0-9A-Fa-f]+)(?:\s|$)")
+    output = bytearray()
+    expected_index = 0
+    declared_size = None
+    with open(path, encoding="utf-8-sig", errors="replace") as records:
+        for line_number, line in enumerate(records, start=1):
+            line = line.strip()
+            if line.startswith("#@4:"):
+                size_match = size_pattern.match(line)
+                if size_match is None or declared_size is not None:
+                    raise ValueError(f"line {line_number}: invalid or duplicate ROM BACKUP size")
+                declared_size = int(size_match[1], 16)
+            if not line.startswith("H"):
+                continue
+            record = record_pattern.fullmatch(line)
+            if record is None or int(record[1], 16) != expected_index:
+                raise ValueError(f"line {line_number}: expected record H{expected_index:03X}")
+            fields = record[2].removesuffix(",").split(",")
+            if any(not field.strip() for field in fields):
+                raise ValueError(f"line {line_number}: empty field in ROM BACKUP record")
+            try:
+                output.extend(b"".join(bytes.fromhex(field.strip()) for field in fields))
+            except ValueError as exc:
+                raise ValueError(f"line {line_number}: invalid hexadecimal ROM BACKUP record") from exc
+            expected_index += 1
+
+    if not expected_index:
+        raise ValueError("no ROM BACKUP records found")
+    if declared_size is None:
+        print_diagnostic("WARNING: ROM BACKUP has no declared DATA SIZE. Completeness is unknown.",
+                         file=sys.stderr)
+    elif len(output) != declared_size:
+        raise ValueError("ROM BACKUP data does not match the declared size")
+    return bytes(output)
 
 
 def cmd_rom(a):
+    from pathlib import Path
+
     b = rom_txt_to_bin(a.file)
-    with open(a.out, "wb") as f:
-        f.write(b)
-    print("%s -> %s (%d bytes)" % (a.file, a.out, len(b)))
-    print("WARNING: <Model>F dumps contain the camera serial number; <Model>U dumps may contain user/Wi-Fi settings. Do not publish them.")
+    write_new_output(Path(a.out), b)
+    print_diagnostic(f"{a.file} -> {a.out} ({len(b)} bytes)")
+    print_diagnostic("WARNING: <Model>F dumps contain the camera serial number. "
+                     "<Model>U dumps may contain user/Wi-Fi settings. Keep these files local.",
+                     file=sys.stderr)
     return 0
 
 
